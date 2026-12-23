@@ -383,19 +383,20 @@ def main():
     state = load_state()
     plan = load_plan()
     if plan is not None:
-        if not state.get("video_caption_migration_1"):
-            completed = set(state.get("video_reviewed_ids", [])) | set(state.get("video_report_ids", []))
-            print("Audit delivered:", ",".join(sorted(completed)), flush=True)
-            print("Audit pending:", ",".join(state.get("video_pending", {})), flush=True)
-            state["video_caption_migration_1"] = True
+        if not state.get("video_caption_migration_2"):
+            import tempfile
+            state["video_caption_migration_2"] = True
             save_state(state)
-            # Recover a real report into the persistent cache without an additional notification.
-            for item in recent_videos("SvyatoslavKonenkov")[:5]:
-                if item["id"] not in completed:
-                    cache = STATE.parent / "video_analysis"
-                    analyze_video(item, cache)
-                    print("Verified cached report", item["id"], flush=True)
-                    break
+            # Cold run with a blank cache, independent of Mac and prior reports.
+            with tempfile.TemporaryDirectory() as test_cache:
+                item = next(v for v in recent_videos("k-zyry") if v["id"] in state.get("video_pending", {}))
+                analyze_video(item, test_cache)
+                verified = (Path(test_cache) / (item["id"] + ".json")).read_text()
+                print("Verified cold report", item["id"], json.loads(verified)["transcript"]["source"], flush=True)
+                target = STATE.parent / "video_analysis" / (item["id"] + ".json")
+                target.parent.mkdir(exist_ok=True)
+                if not target.exists():
+                    target.write_text(verified)
         run_plan(state, plan, datetime.now(MSK))
         return
     video_reports_sent = send_video_reports(state)
