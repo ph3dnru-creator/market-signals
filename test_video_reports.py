@@ -10,6 +10,21 @@ import digest
 
 
 class VideoReportDeliveryTest(unittest.TestCase):
+    def test_release_after_daily_check_does_not_poll_or_repeat(self):
+        plan = digest.load_plan()
+        now = datetime(2026,12,23,11,tzinfo=ZoneInfo("Europe/Moscow"))
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory)/"reports.jsonl"
+            reports.write_text(json.dumps({"id":"abc","message":"verified","plan_version":plan["version"]}))
+            with patch.object(digest,"STATE",Path(directory)/"state.json"), patch.object(digest,"VIDEO_REPORTS",reports), patch.object(digest,"recent_videos") as poll, patch.object(digest,"send") as send:
+                state = digest.load_state()
+                state.update(last_plan_check="2026-12-23",last_video_check="2026-12-23",plan_snapshot=digest.plan_snapshot(plan))
+                digest.run_plan(state,plan,now)
+                digest.run_plan(digest.load_state(),plan,now)
+                poll.assert_not_called()
+                send.assert_called_once()
+                self.assertIn("verified",send.call_args.args[0])
+
     def test_sends_once_and_recovers_after_send_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             reports = Path(directory) / "reports.jsonl"

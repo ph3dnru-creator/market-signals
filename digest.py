@@ -158,7 +158,8 @@ def send_video_reports(state):
 def check_new_videos(state, now, plan=None):
     """Discover, recover old link-only notifications, analyze and deliver once daily."""
     today = now.date().isoformat()
-    if now.hour < 9 or state.get("last_video_check") == today:
+    delivery_only = state.get("last_video_check") == today
+    if now.hour < 9 or (delivery_only and (not plan or state.get("last_video_digest") == today)):
         return 0
     baseline = json.loads(VIDEO_BASELINE.read_text(encoding="utf-8"))
     state.setdefault("video_seen", baseline)
@@ -174,7 +175,7 @@ def check_new_videos(state, now, plan=None):
             if video_id not in baseline.get(handle, []) and video_id not in completed:
                 pending.setdefault(video_id, {"id": video_id, "channel": CHANNELS[handle]})
     discovery_failed = False
-    for handle in CHANNELS:
+    for handle in (() if delivery_only else CHANNELS):
         try:
             videos = recent_videos(handle)
         except Exception:
@@ -195,6 +196,8 @@ def check_new_videos(state, now, plan=None):
                 if report.get("plan_version") == plan["version"] and report["id"] not in completed:
                     prepared[report["id"]] = report["message"]
                     pending.setdefault(report["id"], {"id": report["id"]})
+    if delivery_only and not prepared:
+        return 0
     # Attempts, including failures, are daily. Pending items survive until delivered.
     state["last_video_check"] = today
     save_state(state)
@@ -275,6 +278,7 @@ def check_new_videos(state, now, plan=None):
             for vid in included:
                 reviewed.add(vid)
                 del pending[vid]
+            state["last_video_digest"] = today
             count += len(included)
             state["video_reviewed_ids"] = sorted(reviewed)
             save_state(state)
@@ -319,7 +323,14 @@ def fetch_plan_quotes(plan):
 
 def run_plan(state, plan, now):
     """One daily run; only persisted action changes can reach Telegram."""
-    if now.hour < 9 or (state.get("last_plan_check") == now.date().isoformat() and state.get("plan_snapshot") == plan_snapshot(plan)):
+    if now.hour < 9:
+        return
+    if state.get("last_plan_check") == now.date().isoformat() and state.get("plan_snapshot") == plan_snapshot(plan):
+        if state.get("last_video_check") == now.date().isoformat() and state.get("video_release") != plan["version"]:
+            delivered = check_new_videos(state, now, plan=plan)
+            state["video_release"] = plan["version"]
+            save_state(state)
+            print("Video reports delivered: %s" % delivered)
         return
     message = format_plan_change(plan, state.get("plan_snapshot"))
     if message:
@@ -355,7 +366,9 @@ def run_plan(state, plan, now):
     state["plan_statuses"] = statuses
     save_state(state)
     # Send the verified daily digest without replaying the old archive.
-    check_new_videos(state, now, plan=plan)
+    delivered = check_new_videos(state, now, plan=plan)
+    print("Video reports delivered: %s" % delivered)
+    state["video_release"] = plan["version"]
     state["last_plan_check"] = now.date().isoformat()
     state["last_success"] = now.isoformat()
     state["error_alerted"] = False
