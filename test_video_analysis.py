@@ -40,13 +40,13 @@ class ProposalGuardTest(unittest.TestCase):
         import json,copy
         from signals import load_plan
         plan=load_plan()
-        change={'row_id':'neo','side':'Купить','amount_rub':100000,'min_price':17,'max_price':18,'reason':'fact','evidence_urls':['https://example.org/source']}
+        change={'row_id':'neo','side':'Купить','amount_rub':75000,'min_price':17,'max_price':18,'reason':'fact','evidence_urls':['https://example.org/source']}
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/(VIDEO['id']+'.json')
             data={'plan_version':plan['version'],'report':{'plan_changes':[change]},'grounding':GROUNDING}
             path.write_text(json.dumps(data))
             self.assertIsNone(va.plan_proposal(VIDEO,directory,plan))
-            ready=copy.deepcopy(plan);ready['broker_ready']=True
+            ready=copy.deepcopy(plan);ready['balance_pending']=False;ready['broker_ready']=True
             data['report']['plan_changes'][0]['evidence_urls']=['https://invented.org']
             path.write_text(json.dumps(data))
             with self.assertRaises(va.AnalysisError):va.plan_proposal(VIDEO,directory,ready)

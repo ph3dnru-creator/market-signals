@@ -101,7 +101,7 @@ def send(message):
     if not TOKEN or not CHAT_ID:
         raise RuntimeError("TG_TOKEN и TG_CHAT_ID обязательны для отправки")
     url = "https://api.telegram.org/bot%s/sendMessage" % TOKEN
-    body = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": message}).encode()
+    body = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": message, "disable_web_page_preview": "true"}).encode()
     request = urllib.request.Request(url, data=body, headers=UA)
     try:
         with urllib.request.urlopen(request, timeout=30, context=CTX) as response:
@@ -187,18 +187,34 @@ def check_new_videos(state, now, plan=None):
                 pending.setdefault(video["id"], video)
                 state["video_seen"].setdefault(handle, []).append(video["id"])
                 known.add(video["id"])
+    prepared = {}
+    if plan and VIDEO_REPORTS.exists():
+        for line in VIDEO_REPORTS.read_text().splitlines():
+            if line.strip():
+                report = json.loads(line)
+                if report.get("plan_version") == plan["version"] and report["id"] not in completed:
+                    prepared[report["id"]] = report["message"]
+                    pending.setdefault(report["id"], {"id": report["id"]})
     # Attempts, including failures, are daily. Pending items survive until delivered.
     state["last_video_check"] = today
     save_state(state)
     count = 0
     failed = discovery_failed
-    failures = {}
+    failures = {k:v for k,v in state.get("video_failures", {}).items() if k in pending}
     items = list(pending.items())
+    summaries = []
     if plan:
-        items = list(reversed(items))[:6]
+        # Retry failed videos in rotation, reserving slots for new uploads.
+        ordered = dict(reversed(items))
+        fresh = [i for i in ordered if i not in state.get("video_failures", {})]
+        ids = list(dict.fromkeys([*prepared, *fresh[:3], *pending]))
+        items = [(i, pending[i]) for i in (list(prepared) if prepared else ids[:6])]
     for video_id, video in items:
         if video_id in completed:
             del pending[video_id]
+            continue
+        if video_id in prepared:
+            summaries.append((video_id, prepared[video_id]))
             continue
         try:
             message = analyze_video(video, STATE.parent / "video_analysis")
@@ -208,6 +224,8 @@ def check_new_videos(state, now, plan=None):
             code = ("api_credits_exhausted" if isinstance(error, AnalysisError) and str(error) == "OpenAI API credits exhausted" else "youtube_text_unavailable" if isinstance(error, AnalysisError) and str(error) in ("YouTube captions and audio unavailable", "Complete transcript unavailable") else "analysis_failed")
             failures[video_id] = {"stage": "analysis", "code": code, "date": today}
             print("Video report pending: %s; stage=analysis; code=%s" % (video_id, code), file=sys.stderr)
+            # Rotate failed items behind the oldest retries.
+            pending[video_id] = pending.pop(video_id)
             if code == "api_credits_exhausted":
                 break
             continue
@@ -215,10 +233,15 @@ def check_new_videos(state, now, plan=None):
             keys = set(state.get("plan_proposal_keys", []))
             proposal_key = (plan['version'] + ':' + proposal[0]) if proposal else None
             if not proposal or proposal_key in keys:
-                reviewed.add(video_id)
-                state["video_reviewed_ids"] = sorted(reviewed)
-                del pending[video_id]
-                save_state(state)
+                cache = STATE.parent / "video_analysis" / (video_id + ".json")
+                if cache.exists():
+                    report = json.loads(cache.read_text())["report"]
+                    short = (report["title"][:90] + "\n" + report["facts"].split(". ")[0][:180] +
+                             "\nВывод · " + report["strategy"][:210] +
+                             "\nhttps://youtu.be/" + video_id)
+                else:
+                    short = message[:470]
+                summaries.append((video_id, short))
                 continue
             message = proposal[1]
         try:
@@ -239,7 +262,28 @@ def check_new_videos(state, now, plan=None):
         del pending[video_id]
         save_state(state)
         count += 1
-    state["video_failures"] = failures
+    if summaries:
+        digest_text = "📺 Капитал · разборы за " + now.strftime("%d.%m") + "\n\n"
+        included = []
+        for vid, short in summaries:
+            if len((digest_text + short).encode("utf-16-le")) > 7900:
+                break
+            digest_text += short + "\n\n"
+            included.append(vid)
+        if included:
+            send(digest_text.strip())
+            for vid in included:
+                reviewed.add(vid)
+                del pending[vid]
+            count += len(included)
+            state["video_reviewed_ids"] = sorted(reviewed)
+            save_state(state)
+    state["video_failures"] = {k:v for k,v in failures.items() if k in pending}
+    if plan:
+        state["video_stalls"] = state.get("video_stalls", 0) + 1 if failed and not count else 0
+        if state["video_stalls"] >= 2 and not state.get("video_error_alerted"):
+            send("Капитал · два дня без готовых разборов из-за ошибок. В очереди: " + str(len(pending)) + ". Этап: " + ", ".join(sorted({v["code"] for v in failures.values()} or {"обнаружение каналов"})))
+            state["video_error_alerted"] = True
     if failed and not state.get("video_error_alerted") and not plan:
         reason = ("Не настроен OPENAI_API_KEY в Railway." if not os.environ.get("OPENAI_API_KEY")
                   else "YouTube не предоставил текст или аудио для разбора." if failures and all(f["code"] == "youtube_text_unavailable" for f in failures.values())
@@ -310,7 +354,7 @@ def run_plan(state, plan, now):
     state["plan_notification_keys"] = sorted(keys)
     state["plan_statuses"] = statuses
     save_state(state)
-    # Old full reports are not replayed into a plan-only notification channel.
+    # Send the verified daily digest without replaying the old archive.
     check_new_videos(state, now, plan=plan)
     state["last_plan_check"] = now.date().isoformat()
     state["last_success"] = now.isoformat()

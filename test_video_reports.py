@@ -60,7 +60,12 @@ if __name__ == "__main__":
     unittest.main()
 
 class PlanOnlyVideoTest(unittest.TestCase):
-    def test_no_change_is_archived_without_telegram(self):
+    def setUp(self):
+        no_archive = patch.object(digest, 'VIDEO_REPORTS', Path('/nonexistent-capital-fixture'))
+        no_archive.start()
+        self.addCleanup(no_archive.stop)
+
+    def test_checked_reports_are_grouped_without_replay(self):
         from signals import load_plan
         with tempfile.TemporaryDirectory() as directory:
             baseline=Path(directory)/'baseline.json'
@@ -69,9 +74,10 @@ class PlanOnlyVideoTest(unittest.TestCase):
             video={'id':'Co8EMfLkVoc','channel':'Тест'}
             with patch.object(digest,'STATE',Path(directory)/'state.json'),patch.object(digest,'VIDEO_BASELINE',baseline),patch.object(digest,'recent_videos',return_value=[video]),patch.object(digest,'analyze_video',return_value='full report'),patch.object(digest,'plan_proposal',return_value=None),patch.object(digest,'send') as send:
                 state=digest.load_state()
-                self.assertEqual(digest.check_new_videos(state,now,load_plan()),0)
+                self.assertEqual(digest.check_new_videos(state,now,load_plan()),1)
                 self.assertEqual(digest.check_new_videos(state,now.replace(day=29),load_plan()),0)
-                send.assert_not_called()
+                send.assert_called_once()
+                self.assertIn("full report",send.call_args.args[0])
                 self.assertIn(video['id'],state['video_reviewed_ids'])
                 self.assertEqual(state['video_pending'],{})
 
@@ -83,4 +89,4 @@ class PlanOnlyVideoTest(unittest.TestCase):
             videos=[{'id':'Co8EMfLkVoc','channel':'Тест'},{'id':'DgrMwgrgBLQ','channel':'Тест'}]
             with patch.object(digest,'STATE',Path(directory)/'state.json'),patch.object(digest,'VIDEO_BASELINE',baseline),patch.object(digest,'recent_videos',return_value=videos),patch.object(digest,'analyze_video',return_value='report'),patch.object(digest,'plan_proposal',return_value=('same-action','Было → предлагаю')),patch.object(digest,'send') as send:
                 state=digest.load_state();digest.check_new_videos(state,now,load_plan())
-                send.assert_called_once_with('Было → предлагаю')
+                self.assertEqual(sum('Было → предлагаю' in c.args[0] for c in send.call_args_list),1)

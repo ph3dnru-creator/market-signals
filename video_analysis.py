@@ -20,7 +20,9 @@ def generate(parts, *, search=False, json_output=False):
     key = os.environ.get('OPENAI_API_KEY', '')
     if not key:
         raise AnalysisError('OPENAI_API_KEY is not configured')
-    model = os.environ.get('VIDEO_MODEL', 'gpt-5')
+    model = os.environ.get('VIDEO_MODEL') or 'gpt-5.4-mini'
+    if model == 'gpt-5':  # retired alias may still be configured on Railway
+        model = 'gpt-5.4-mini'
     body = {'model': model, 'input': '\n'.join(p['text'] for p in parts),
             'max_output_tokens': 8192, 'store': False}
     if model.startswith('gpt-5'):
@@ -137,7 +139,7 @@ def analyze_video(video, cache_dir):
         'Максимум одно предложение. Поля: row_id из plan.rows, side (Купить/Не покупать), '
         'amount_rub (первый транш, число, не выше существующего бюджета строки), min_price, max_price '
         '(числа в валюте строки или null при отмене покупки), reason, evidence_urls (точные URL первоисточников). '
-        'Если брокер не готов, не предлагай покупать. Новые активы и повышение общих бюджетов запрещены. '
+        'При balance_pending или без брокера покупки запрещены. В strategy дай конкретный вывод по любой теме, включая фонды, налоги, BTC и новые идеи. В plan_changes допускается отмена любой строки. Новые активы и повышение общих бюджетов запрещены. '
         'Если основания менять конкретное действие нет, plan_changes: []. '
         'Дата: ' + datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat() +
         '\nКонтекст стратегии: ' + json.dumps(context, ensure_ascii=False) +
@@ -173,12 +175,12 @@ def plan_proposal(video, cache_dir, plan):
     if not isinstance(change, dict):
         raise AnalysisError('Invalid plan proposal')
     row = next((r for r in plan['rows'] if r['id'] == change.get('row_id')), None)
-    if row is None or not row.get('symbol'):
+    if row is None:
         raise AnalysisError('Proposal targets an unpriced or unknown row')
     side, amount = change.get('side'), change.get('amount_rub')
     if side not in ('Купить', 'Не покупать') or not isinstance(amount, (int, float)) or isinstance(amount, bool) or not math.isfinite(amount) or not 0 <= amount <= row['budget_rub']:
         raise AnalysisError('Proposal exceeds approved row budget')
-    if side == 'Купить' and not plan['broker_ready']:
+    if side == 'Купить' and (not row.get('symbol') or not plan['broker_ready'] or plan.get('balance_pending')):
         return None
     if side == 'Не покупать' and amount != 0:
         raise AnalysisError('A cancellation cannot allocate money')

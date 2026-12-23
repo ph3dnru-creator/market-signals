@@ -64,7 +64,7 @@ class PlanSignalsTest(unittest.TestCase):
     def test_fresh_price_enters_once_and_stale_does_not_reverse(self):
         from signals import evaluate_plan
         import copy
-        plan = copy.deepcopy(self.plan); plan['broker_ready'] = True
+        plan = copy.deepcopy(self.plan); plan['balance_pending']=False; plan['broker_ready'] = True
         statuses, events = evaluate_plan(plan, self.quote, {}, self.now)
         self.assertEqual([e['id'] for e in events], ['neo'])
         _, events = evaluate_plan(plan, self.quote, statuses, self.now)
@@ -77,7 +77,7 @@ class PlanSignalsTest(unittest.TestCase):
     def test_bad_currency_nan_and_expired_conditions_never_buy(self):
         from signals import evaluate_plan
         import copy
-        plan = copy.deepcopy(self.plan); plan['broker_ready'] = True
+        plan = copy.deepcopy(self.plan); plan['balance_pending']=False; plan['broker_ready'] = True
         for quote in (dict(self.quote['neo'], currency='USD'), dict(self.quote['neo'], price=float('nan'))):
             _, events = evaluate_plan(plan, {'neo':quote}, {}, self.now)
             self.assertEqual(events, [])

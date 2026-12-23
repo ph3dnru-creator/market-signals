@@ -38,7 +38,7 @@ def load_plan():
 def plan_snapshot(plan):
     # Dates, market quotes and source prose alone do not change an action.
     fields = ("id", "asset", "side", "budget_rub", "first_tranche_rub", "price", "when", "wait_for", "status", "min_price", "max_price", "currency", "symbol")
-    return {"rows": [{k: r.get(k) for k in fields} for r in plan["rows"]],
+    return {"balance_pending": plan.get("balance_pending",False), "rows": [{k: r.get(k) for k in fields} for r in plan["rows"]],
             "broker_ready": plan["broker_ready"], "review_by": plan["review_by"],
             "free_capital_rub": plan["free_capital_rub"], "obligations": plan["obligations"]}
 
@@ -51,6 +51,8 @@ def format_plan_change(plan, previous):
     current = plan_snapshot(plan)
     if previous == current:
         return None
+    if plan.get("balance_pending") and not (previous or {}).get("balance_pending"):
+        return "📋 Капитал · обновлён план\n\n" + plan["summary"] + "\n\n" + plan["dashboard_url"]
     if previous is None:
         entries = [f"{row['asset']}: первый транш {rub(row['first_tranche_rub'])}; {row['price']}."
                    for row in plan['rows'] if row.get('symbol')]
@@ -61,7 +63,7 @@ def format_plan_change(plan, previous):
                 + ("Брокер подтверждён; дополнительно проверяем цену и новости. " if plan['broker_ready'] else "До подтверждения брокера заявки не ставим. ")
                 + f"Общий лимит темы {rub(plan['theme_cap_rub'])} включён в свободный бюджет.\n\n"
                 "Старые покупки валюты на 22 млн ₽ и крипты на 10,7 млн ₽ сняты с исполнения.\n"
-                "Новые видео без конкретного изменения плана — без уведомлений.\n\n" + plan["dashboard_url"])
+                "Выводы по видео — одной сводкой.\n\n" + plan["dashboard_url"])
     old = {r["id"]: r for r in previous.get("rows", [])}
     changed = [r for r in current["rows"] if old.get(r["id"]) != r]
     lines = ["📋 Капитал · изменился план", ""]
@@ -91,7 +93,7 @@ def evaluate_plan(plan, quotes, previous, now):
         quote = quotes.get(row["id"])
         if now.date() > date.fromisoformat(plan["review_by"]):
             status = "expired"
-        elif not plan["broker_ready"]:
+        elif plan.get("balance_pending") or not plan["broker_ready"]:
             status = "blocked"
         elif quote is None:
             status = "unknown"
