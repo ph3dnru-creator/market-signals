@@ -16,7 +16,7 @@ CHANNELS = {
 USER_AGENT = "Mozilla/5.0 (Capital video monitor)"
 
 
-def recent_videos(handle, limit=30):
+def recent_videos(handle, limit=10):
     url = f"https://www.youtube.com/@{handle}/videos"
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=30) as response:

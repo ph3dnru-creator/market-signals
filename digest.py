@@ -2,6 +2,7 @@
 """Проверяет рынок и отправляет в Telegram только изменения сигналов."""
 
 import json
+import re
 import http.client
 import os
 import ssl
@@ -141,6 +142,8 @@ def send_video_reports(state):
         if not line.strip():
             continue
         report = json.loads(line)
+        if report.get("members"):
+            continue
         video_id = report["id"]
         if video_id in sent:
             continue
@@ -172,7 +175,7 @@ def check_new_videos(state, now, plan=None):
         if handle not in CHANNELS:
             continue
         for video_id in ids:
-            if video_id not in baseline.get(handle, []) and video_id not in completed:
+            if video_id not in baseline.get(handle, []) and video_id not in completed and video_id not in state.get("video_restricted", {}):
                 pending.setdefault(video_id, {"id": video_id, "channel": CHANNELS[handle]})
     discovery_failed = False
     for handle in (() if delivery_only else CHANNELS):
@@ -184,6 +187,10 @@ def check_new_videos(state, now, plan=None):
             continue
         known = set(state["video_seen"].get(handle, []))
         for video in reversed(videos):
+            if video["id"] in state.get("video_restricted", {}):
+                del state["video_restricted"][video["id"]]
+                if video["id"] not in completed:
+                    pending[video["id"]] = video
             if video["id"] in pending:
                 pending[video["id"]].update(video)
             if video["id"] not in known and video["id"] not in completed:
@@ -195,7 +202,7 @@ def check_new_videos(state, now, plan=None):
         for line in VIDEO_REPORTS.read_text().splitlines():
             if line.strip():
                 report = json.loads(line)
-                if report.get("plan_version") == plan["version"] and report["id"] not in completed:
+                if not report.get("members") and report.get("plan_version") == plan["version"] and report["id"] not in completed:
                     prepared[report["id"]] = report["message"]
                     pending.setdefault(report["id"], {"id": report["id"]})
     if delivery_only and not prepared:
@@ -241,9 +248,16 @@ def check_new_videos(state, now, plan=None):
                 cache = STATE.parent / "video_analysis" / (video_id + ".json")
                 if cache.exists():
                     report = json.loads(cache.read_text())["report"]
-                    short = (report["title"][:90] + "\n" + report["facts"].split(". ")[0][:180] +
-                             "\nВывод · " + report["strategy"][:210] +
-                             "\nhttps://youtu.be/" + video_id)
+                    fact = re.sub(r"^\s*(?:\[1\]|1[.)])\s*", "", report["facts"])
+                    fact = re.split(r"\s+(?:\[2\]|2[.)])\s+", fact, maxsplit=1)[0]
+                    if len(fact) > 250:
+                        fact = fact[:245].rsplit(" ", 1)[0] + "…"
+                    action = report["strategy"].replace("balance_pending", "ждём сверки баланса")
+                    if len(action) > 280:
+                        action = action[:275].rsplit(" ", 1)[0] + "…"
+                    short = (report["title"][:90] + "\n" + fact +
+                             "\nВывод · " + action +
+                             "\nhttps://youtu.be/" + video_id + "\n" + report["sources"][0])
                 else:
                     short = message[:470]
                 summaries.append((video_id, short))
@@ -285,6 +299,7 @@ def check_new_videos(state, now, plan=None):
             state["video_reviewed_ids"] = sorted(reviewed)
             save_state(state)
     state["video_failures"] = {k:v for k,v in failures.items() if k in pending}
+    print("Queue remaining", len(pending), "restricted", len(state.get("video_restricted", {})))
     if plan:
         state["video_stalls"] = state.get("video_stalls", 0) + 1 if failed and not count else 0
         if state["video_stalls"] >= 2 and not state.get("video_error_alerted"):
@@ -327,6 +342,31 @@ def run_plan(state, plan, now):
     """One daily run; only persisted action changes can reach Telegram."""
     if now.hour < 9:
         return
+    # A published catch-up groups many reviews into one Telegram receipt.
+    if state.get("video_pending") and VIDEO_REPORTS.exists():
+        for line in VIDEO_REPORTS.read_text().splitlines():
+            if not line.strip():
+                continue
+            batch = json.loads(line)
+            if not batch.get("members") or batch.get("plan_version") != plan["version"]:
+                continue
+            if batch["id"] in state.get("video_report_ids", []):
+                continue
+            members = set(batch["members"])
+            if not members.intersection(state["video_pending"]):
+                continue
+            send(batch["message"])
+            state.setdefault("video_report_ids", []).append(batch["id"])
+            state["video_reviewed_ids"] = sorted(set(state.get("video_reviewed_ids", [])) | members)
+            for vid in members:
+                state["video_pending"].pop(vid, None)
+                state.get("video_failures", {}).pop(vid, None)
+            for vid in batch.get("restricted", []):
+                if vid in state["video_pending"]:
+                    state.setdefault("video_restricted", {})[vid] = state["video_pending"].pop(vid)
+                    state.get("video_failures", {}).pop(vid, None)
+            save_state(state)
+            print("Archive delivered", len(members), "pending", len(state["video_pending"]), flush=True)
     if state.get("last_plan_check") == now.date().isoformat() and state.get("plan_snapshot") == plan_snapshot(plan):
         if state.get("last_video_check") == now.date().isoformat() and state.get("video_release") != plan["version"]:
             delivered = check_new_videos(state, now, plan=plan)
@@ -383,20 +423,6 @@ def main():
     state = load_state()
     plan = load_plan()
     if plan is not None:
-        if not state.get("video_caption_migration_2"):
-            import tempfile
-            state["video_caption_migration_2"] = True
-            save_state(state)
-            # Cold run with a blank cache, independent of Mac and prior reports.
-            with tempfile.TemporaryDirectory() as test_cache:
-                item = next(v for v in recent_videos("k-zyry") if v["id"] in state.get("video_pending", {}))
-                analyze_video(item, test_cache)
-                verified = (Path(test_cache) / (item["id"] + ".json")).read_text()
-                print("Verified cold report", item["id"], json.loads(verified)["transcript"]["source"], flush=True)
-                target = STATE.parent / "video_analysis" / (item["id"] + ".json")
-                target.parent.mkdir(exist_ok=True)
-                if not target.exists():
-                    target.write_text(verified)
         run_plan(state, plan, datetime.now(MSK))
         return
     video_reports_sent = send_video_reports(state)

@@ -105,3 +105,32 @@ class PlanOnlyVideoTest(unittest.TestCase):
             with patch.object(digest,'STATE',Path(directory)/'state.json'),patch.object(digest,'VIDEO_BASELINE',baseline),patch.object(digest,'recent_videos',return_value=videos),patch.object(digest,'analyze_video',return_value='report'),patch.object(digest,'plan_proposal',return_value=('same-action','Было → предлагаю')),patch.object(digest,'send') as send:
                 state=digest.load_state();digest.check_new_videos(state,now,load_plan())
                 self.assertEqual(sum('Было → предлагаю' in c.args[0] for c in send.call_args_list),1)
+
+class ArchiveTest(unittest.TestCase):
+    def test_batch_ack_and_restored_public_video(self):
+        plan = digest.load_plan()
+        now = datetime(2026,12,23,11,tzinfo=ZoneInfo("Europe/Moscow"))
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory)/"reports.jsonl"
+            p.write_text(json.dumps(dict(id="batch",members=["a","b"],restricted=["c"],message="summary",plan_version=plan["version"])))
+            with patch.object(digest,"STATE",p.with_name("state.json")), patch.object(digest,"VIDEO_REPORTS",p), patch.object(digest,"send") as send:
+                state = digest.load_state()
+                state.update(last_plan_check="2026-12-23",last_video_check="2026-12-23",video_release=plan["version"],plan_snapshot=digest.plan_snapshot(plan),video_pending={x:{"id":x} for x in "abc"},video_seen={"k-zyry":list("abc")})
+                send.side_effect=RuntimeError()
+                with self.assertRaises(RuntimeError):
+                    digest.run_plan(state,plan,now)
+                self.assertEqual(len(state["video_pending"]),3)
+                send.reset_mock()
+                send.side_effect=None
+                digest.run_plan(state,plan,now)
+                state=digest.load_state()
+                digest.run_plan(state,plan,now)
+                send.assert_called_once_with("summary")
+                self.assertEqual(state["video_pending"],{})
+                self.assertEqual(state["video_reviewed_ids"],["a","b"])
+                with patch.object(digest,"recent_videos",return_value=[]), patch.object(digest,"analyze_video") as analyze:
+                    digest.check_new_videos(state,now.replace(day=24),plan)
+                    analyze.assert_not_called()
+                with patch.object(digest,"recent_videos",return_value=[{"id":"c","channel":"channel"}]), patch.object(digest,"analyze_video",return_value="review") as analyze, patch.object(digest,"plan_proposal",return_value=None):
+                    digest.check_new_videos(state,now.replace(day=25),plan)
+                    analyze.assert_called_once()
