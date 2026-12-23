@@ -184,7 +184,9 @@ def check_new_videos(state, now, plan=None):
             continue
         known = set(state["video_seen"].get(handle, []))
         for video in reversed(videos):
-            if video["id"] not in known:
+            if video["id"] in pending:
+                pending[video["id"]].update(video)
+            if video["id"] not in known and video["id"] not in completed:
                 pending.setdefault(video["id"], video)
                 state["video_seen"].setdefault(handle, []).append(video["id"])
                 known.add(video["id"])
@@ -381,6 +383,19 @@ def main():
     state = load_state()
     plan = load_plan()
     if plan is not None:
+        if not state.get("video_caption_migration_1"):
+            completed = set(state.get("video_reviewed_ids", [])) | set(state.get("video_report_ids", []))
+            print("Audit delivered:", ",".join(sorted(completed)), flush=True)
+            print("Audit pending:", ",".join(state.get("video_pending", {})), flush=True)
+            state["video_caption_migration_1"] = True
+            save_state(state)
+            # Recover a real report into the persistent cache without an additional notification.
+            for item in recent_videos("SvyatoslavKonenkov")[:5]:
+                if item["id"] not in completed:
+                    cache = STATE.parent / "video_analysis"
+                    analyze_video(item, cache)
+                    print("Verified cached report", item["id"], flush=True)
+                    break
         run_plan(state, plan, datetime.now(MSK))
         return
     video_reports_sent = send_video_reports(state)

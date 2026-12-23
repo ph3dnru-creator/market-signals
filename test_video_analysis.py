@@ -62,3 +62,23 @@ class ProposalGuardTest(unittest.TestCase):
             self.assertIn('0 ₽',message)
             self.assertIn('План пока не изменён',message)
             self.assertEqual(plan,before)
+
+class CaptionsTest(unittest.TestCase):
+    def test_remote_fallback_rejects_truncation(self):
+        import video_transcript as vt
+        from unittest.mock import Mock
+        def result(end):
+            response = Mock(status_code=200,content=b"data")
+            response.json.return_value = {"language":"ru","transcript":[
+                {"text":"слово "*100,"start":1,"duration":2},
+                {"text":"конец","start":end,"duration":1}]}
+            return response
+        with patch.object(vt,"direct_captions",side_effect=RuntimeError), patch("requests.get",return_value=result(40)), patch("requests.post",return_value=result(595)), patch("time.sleep"):
+            self.assertEqual(vt.fetch_transcript(VIDEO["id"],600)["source"],"transcribeyoutube")
+
+    def test_all_fail_go_to_audio(self):
+        import video_transcript as vt
+        with patch.object(vt,"direct_captions",side_effect=RuntimeError), patch("requests.get",side_effect=TimeoutError), patch("requests.post",side_effect=TimeoutError), patch("time.sleep"), patch.object(vt,"transcribe_audio",return_value="audio"):
+            self.assertEqual(vt.fetch_transcript(VIDEO["id"],500),"audio")
+            with self.assertRaises(va.AnalysisError):
+                vt.fetch_transcript("https://example.com/")
