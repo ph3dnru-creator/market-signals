@@ -121,5 +121,10 @@ class PlanDigestTest(unittest.TestCase):
                 state={'version':2,'plan_snapshot':plan_snapshot(self.plan)}
                 digest.run_plan(state,self.plan,self.now.replace(month=12,day=4))
                 digest.run_plan(state,self.plan,self.now.replace(month=12,day=5))
+                send.assert_not_called()
+                self.plan["review_by"] = "2027-03-20"
+                state["plan_snapshot"] = plan_snapshot(self.plan)
+                digest.run_plan(state,self.plan,self.now.replace(year=2027,month=3,day=4))
+                digest.run_plan(state,self.plan,self.now.replace(year=2027,month=3,day=5))
                 self.assertEqual(send.call_count,1)
                 self.assertIn('2 782 322 ₽',send.call_args.args[0])

@@ -79,7 +79,13 @@ def format_plan_change(plan, previous):
     if previous.get("review_by") != current["review_by"]:
         lines += ["Срок пересмотра: " + plan["review_by"], ""]
     if previous.get("obligations") != current["obligations"]:
-        lines += ["Обновлён график обязательных платежей — проверь резерв в плане.", ""]
+        outstanding = sorted((o for o in plan["obligations"] if not o["paid"]), key=lambda o: o["due"])
+        if outstanding:
+            due = outstanding[0]
+            lines += [f"{due['asset']} · ближайший платёж {rub(due['amount_rub'])} до {date.fromisoformat(due['due']):%d.%m.%Y}.",
+                      "Резерв на все оставшиеся платежи " + rub(sum(o['amount_rub'] for o in outstanding)) + ".", ""]
+        else:
+            lines += ["Все платежи по графику закрыты.", ""]
     # Whole rows may exceed Telegram's limit; the dashboard holds the full diff.
     message = "\n".join(lines)
     return message[:3400] + "\n\n" + plan["dashboard_url"]
