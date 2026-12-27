@@ -137,9 +137,9 @@ class PlanDigestTest(unittest.TestCase):
                 for y,m,d in [(2026,12,27),(2026,12,29),(2026,12,30),(2027,1,15),(2027,1,16),(2027,3,4),(2027,3,5)]:
                     digest.run_plan(state,plan,self.now.replace(year=y,month=m,day=d))
                 messages=[c.args[0] for c in send.call_args_list]
-                self.assertEqual(len(messages),4)
+                self.assertEqual(len(messages),5)
                 for msg in messages:
                     self.assertNotIn('http',msg)
                     self.assertLess(len(msg),300)
-                for msg,expected in zip(messages,['обновлён план','ИИС-3','Пересмотр','2 782 322 ₽']):
+                for msg,expected in zip(messages,['обновлён план','НДФЛ','ИИС-3','Пересмотр','2 782 322 ₽']):
                     self.assertIn(expected,msg)

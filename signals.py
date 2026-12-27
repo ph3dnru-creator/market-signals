@@ -55,9 +55,12 @@ def format_plan_change(plan, previous):
         return "Капитал · обновлён план\n\n" + plan["summary"]
     old = {r["id"]: r for r in previous.get("rows", [])}
     changed = [r for r in current["rows"] if old.get(r["id"]) != r]
+    if (len(changed) >= 3 and plan.get("version") == plan.get("summary_version") and plan.get("balance_pending")
+            and previous.get("obligations") == current["obligations"]):
+        return "Капитал · обновлён план\n\n" + plan["summary"]
     lines = ["📋 Капитал · изменился план", ""]
     if plan.get("balance_pending") and changed:
-        lines.append("Новых покупок нет.\n")
+        lines.append("Предложение. Сделки не исполнены.\n")
     for row in changed:
         if plan.get("balance_pending") or not row["first_tranche_rub"]:
             lines += [row["asset"] + " · " + row["side"], row["wait_for"], ""]
