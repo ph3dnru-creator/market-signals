@@ -85,8 +85,6 @@ class DigestTest(unittest.TestCase):
                     self.assertEqual(digest.load_state()["statuses"]["usd_high"], "inactive")
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 class PlanDigestTest(unittest.TestCase):
     def setUp(self):
@@ -143,3 +141,84 @@ class PlanDigestTest(unittest.TestCase):
                     self.assertLess(len(msg),300)
                 for msg,expected in zip(messages,['обновлён план','НДФЛ','ИИС-3','Пересмотр','2 782 322 ₽']):
                     self.assertIn(expected,msg)
+
+
+class PaperAgentTest(unittest.TestCase):
+    def setUp(self):
+        import capital_short as sim
+        self.s = sim
+        self.d = sim.START
+        self.m = unittest.mock.Mock()
+        self.m.funding.return_value = (-.001, False)
+        self.m.bars.side_effect = self.bars
+
+    def bars(self, symbol, interval, start, end):
+        step = self.s.HOUR if interval == '1h' else self.s.DAY
+        return [dict(open=100, close=90 if k == end-step else 100,
+                     low=99, high=101, volume=20000) for k in range(start,end,step)]
+
+    def test_limit_no_lookahead_and_finish(self):
+        s=self.s
+        book={}
+        self.assertIn('СИМУЛЯЦИЯ',s.tick(book,self.m,self.d-1))
+        picks=[(.2,'A-USDT'),(.1,'B-USDT'),(.05,'C-USDT')]
+        with patch.object(s,'leaders',return_value=(picks,0)):
+            self.m.bars.side_effect=lambda *a: [dict(row,close=99) for row in self.bars(*a)] if a[1]=='1h' else self.bars(*a)
+            now=self.d+4*s.HOUR
+            self.assertIn('90/90',s.tick(book,self.m,now))
+            self.assertIsNone(s.tick(book,self.m,now))
+            self.assertEqual(len(book['days']['28.12']['trades']),6)
+            self.assertIn('конец суток',s.tick(book,self.m,self.d+s.DAY))
+            self.assertIn('Итог',s.tick(book,self.m,s.END))
+            self.assertIsNone(s.tick(book,self.m,s.END+s.DAY))
+
+    def test_stop_first_and_fees(self):
+        self.m.bars.side_effect=None
+        self.m.bars.return_value=[dict(open=100,low=80,high=120)]
+        trade=dict(price=100,symbol='A-USDT',rule='A',amount=15)
+        self.s.settle(self.m,self.d,trade,self.d+5*self.s.HOUR)
+        self.assertEqual(trade['reason'],'стоп')
+        self.assertAlmostEqual(trade['net'],15*(-.15-.001-.0015*2.15))
+
+    def test_off_and_missing_data(self):
+        with patch.object(self.s,'regime',return_value=(False,'BTC')):
+            self.assertFalse(self.s.open_day(self.m,self.d)['trades'])
+        with self.assertRaises(KeyError):
+            self.s.Market(lambda *a,**k:'{"code":0,"data":[]}').bars('BTC-USDT','1d',0,self.s.DAY)
+        self.assertIsNone(self.s.tick({},self.m,self.s.END))
+
+    def test_retry_telegram_without_reopening(self):
+        state={}
+        with patch('digest.save_state'), patch('digest.send',side_effect=[RuntimeError(),None]) as send, patch.object(self.s,'tick',return_value='demo') as tick:
+            digest.paper_run(state)
+            digest.paper_run(state)
+            self.assertEqual(tick.call_count,1)
+            self.assertEqual(send.call_count,2)
+            self.assertNotIn('pending',state['paper_20261228'])
+
+    def test_loss_gate_and_no_late_entry(self):
+        day=self.d+self.s.DAY
+        state=dict(started=1,days={"28.12":dict(trades=[dict(net=-25,rule='A')])})
+        with patch.object(self.s,'leaders') as leaders:
+            msg=self.s.tick(state,self.m,day+4*self.s.HOUR)
+            self.assertIn("лимит потерь",msg)
+            self.s.tick(state,self.m,day+self.s.DAY+5*self.s.HOUR)
+            self.assertTrue(state['days']['30.12']['gap'])
+            leaders.assert_not_called()
+
+    def test_real_clock_replay(self):
+        state={}
+        with patch.object(self.s,'leaders',return_value=([(.08,"ABC-USDT")],0)):
+            self.s.tick(state,self.m,self.d-1)
+            for i in range(169):
+                self.s.tick(state,self.m,self.d+i*self.s.HOUR)
+        self.assertTrue(state["done"])
+        self.assertEqual(len(state["days"]),7)
+        for rec in state["days"].values():
+            self.assertEqual(len(rec["trades"]),1)
+            self.assertIn("net",rec["trades"][0])
+            self.assertTrue(rec["skipped"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -435,10 +435,38 @@ def run_plan(state, plan, now):
     print("OK: plan-only daily check; quotes=%d; proposals processed" % len(quotes))
 
 
+def paper_run(state):
+    import capital_short as paper
+    from copy import deepcopy
+
+    key = "paper_20261228"
+    snapshot = deepcopy(state.get(key, {}))
+    if snapshot.get('done') and not snapshot.get('pending'):
+        return
+    try:
+        if not snapshot.get("pending"):
+            message = paper.tick(snapshot, paper.Market(http_get), int(time.time()*1000))
+            if message:
+                snapshot["pending"] = message
+            if snapshot != state.get(key, {}):
+                state[key] = snapshot
+                save_state(state)
+        if snapshot.get("pending"):
+            send(snapshot["pending"])
+            snapshot.pop("pending")
+            state[key] = snapshot
+            save_state(state)
+            print("Capital Short: paper report delivered", flush=True)
+    except Exception as error:
+        print("Capital Short: simulation check failed", type(error).__name__, file=sys.stderr)
+
+
 def main():
     state = load_state()
     plan = load_plan()
     if plan is not None:
+        if os.environ.get("RAILWAY_SERVICE_NAME") == "market-signals" and TOKEN and CHAT_ID:
+            paper_run(state)
         run_plan(state, plan, datetime.now(MSK))
         return
     video_reports_sent = send_video_reports(state)
