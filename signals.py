@@ -69,6 +69,9 @@ def format_plan_change(plan, previous):
     lines = ["📋 Капитал · изменился план", ""]
     for row in changed:
         before = old.get(row["id"])
+        if before and all(before.get(k) == row.get(k) for k in ("side", "budget_rub", "first_tranche_rub", "price", "min_price", "max_price")):
+            lines += [row["asset"], row["when"], row["wait_for"], ""]
+            continue
         lines += [row["asset"], "Было: " + (f"{before['side']}; первый транш {rub(before['first_tranche_rub'])}; {before['price']}" if before else "строки не было"),
                   f"Теперь: {row['side']}; первый транш {rub(row['first_tranche_rub'])}; {row['price']}",
                   "Ждём: " + row["wait_for"], ""]
