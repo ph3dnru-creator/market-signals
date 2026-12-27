@@ -88,6 +88,7 @@ class PlanSignalsTest(unittest.TestCase):
     def test_quotes_and_review_prose_do_not_make_plan_diff(self):
         from signals import plan_snapshot, format_plan_change
         import copy
+        self.plan['balance_pending']=False
         snapshot = plan_snapshot(self.plan)
         plan = copy.deepcopy(self.plan); plan['rows'][1]['reference_price']=99
         plan['review_register'].append({'title':'another opinion'})

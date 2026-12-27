@@ -198,7 +198,7 @@ def check_new_videos(state, now, plan=None):
                 state["video_seen"].setdefault(handle, []).append(video["id"])
                 known.add(video["id"])
     prepared = {}
-    if plan and VIDEO_REPORTS.exists():
+    if plan and not plan.get("decisions_only") and VIDEO_REPORTS.exists():
         for line in VIDEO_REPORTS.read_text().splitlines():
             if line.strip():
                 report = json.loads(line)
@@ -245,6 +245,12 @@ def check_new_videos(state, now, plan=None):
             keys = set(state.get("plan_proposal_keys", []))
             proposal_key = (plan['version'] + ':' + proposal[0]) if proposal else None
             if not proposal or proposal_key in keys:
+                if plan.get("decisions_only"):
+                    reviewed.add(video_id)
+                    state["video_reviewed_ids"] = sorted(reviewed)
+                    del pending[video_id]
+                    save_state(state)
+                    continue
                 cache = STATE.parent / "video_analysis" / (video_id + ".json")
                 if cache.exists():
                     report = json.loads(cache.read_text())["report"]
@@ -302,7 +308,7 @@ def check_new_videos(state, now, plan=None):
     print("Queue remaining", len(pending), "restricted", len(state.get("video_restricted", {})))
     if plan:
         state["video_stalls"] = state.get("video_stalls", 0) + 1 if failed and not count else 0
-        if state["video_stalls"] >= 2 and not state.get("video_error_alerted"):
+        if not plan.get("decisions_only") and state["video_stalls"] >= 2 and not state.get("video_error_alerted"):
             send("Капитал · два дня без готовых разборов из-за ошибок. В очереди: " + str(len(pending)) + ". Этап: " + ", ".join(sorted({v["code"] for v in failures.values()} or {"обнаружение каналов"})))
             state["video_error_alerted"] = True
     if failed and not state.get("video_error_alerted") and not plan:
@@ -343,7 +349,7 @@ def run_plan(state, plan, now):
     if now.hour < 9:
         return
     # A published catch-up groups many reviews into one Telegram receipt.
-    if state.get("video_pending") and VIDEO_REPORTS.exists():
+    if not plan.get("decisions_only") and state.get("video_pending") and VIDEO_REPORTS.exists():
         for line in VIDEO_REPORTS.read_text().splitlines():
             if not line.strip():
                 continue
@@ -372,7 +378,7 @@ def run_plan(state, plan, now):
             delivered = check_new_videos(state, now, plan=plan)
             state["video_release"] = plan["version"]
             save_state(state)
-            print("Video reports delivered: %s" % delivered)
+            print("Video notifications delivered: %s" % delivered)
         return
     message = format_plan_change(plan, state.get("plan_snapshot"))
     if message:
@@ -385,7 +391,7 @@ def run_plan(state, plan, now):
     for entry in entries:
         key = plan["version"] + ':' + entry["id"] + ':entry'
         if key not in keys:
-            send(format_plan_entry(entry) + '\n\n' + plan["dashboard_url"])
+            send(format_plan_entry(entry))
             keys.add(key)
             state["plan_notification_keys"] = sorted(keys)
             save_state(state)
@@ -393,23 +399,33 @@ def run_plan(state, plan, now):
         days = (datetime.fromisoformat(obligation["due"]).date() - now.date()).days
         key = obligation["id"] + ':prepare'
         if not obligation["paid"] and 0 <= days <= obligation["remind_days"] and key not in keys:
-            send(f"📋 Капитал · пора подготовить платёж\n\n{obligation['asset']}\n"
-                 f"Действие: обеспечить {rub(obligation['amount_rub'])} в рублях к {obligation['due']}.\n"
-                 "Сумма из резерва жилья, не из свободного инвестиционного бюджета.\n"
-                 f"Последнее подтверждение графика: {obligation['confirmed_as_of']}. Если платёж уже внесён или договор прекращён, сообщи в чат — обновим план.\n\n" + plan["dashboard_url"])
+            due = datetime.fromisoformat(obligation["due"])
+            send(f"{obligation['asset']} · до {due:%d.%m.%Y}\n\n"
+                 f"Подготовить {rub(obligation['amount_rub'])} из резерва. "
+                 "Это сумма после налогов и комиссий.")
             keys.add(key)
             state["plan_notification_keys"] = sorted(keys)
             save_state(state)
-    if now.date() > datetime.fromisoformat(plan["review_by"]).date() and plan["version"] + ':expired' not in keys:
-        send("📋 Капитал · срок условий покупки истёк\n\n"
-             "Действие: не ставить новые заявки Neo/MP по прежним ценам. Сначала обновить оценку и бюджет.\n\n" + plan["dashboard_url"])
+    for event in plan.get("events", []):
+        if "remind_days" not in event:
+            continue
+        due = datetime.strptime(event["date"], "%d.%m.%Y").date()
+        key = event["title"] + ":" + event["date"]
+        if 0 <= (due - now.date()).days <= event["remind_days"] and key not in keys:
+            send(f"{event['title']} · {event['date']}\n\n{event['action']}")
+            keys.add(key)
+            state["plan_notification_keys"] = sorted(keys)
+            save_state(state)
+    review = datetime.fromisoformat(plan["review_by"]).date()
+    if now.date() > review and "Пересмотр:" + review.strftime("%d.%m.%Y") not in keys and plan["version"] + ':expired' not in keys:
+        send("Капитал · срок плана истёк\n\nНе выставлять заявки по старым ценам до пересмотра бюджета.")
         keys.add(plan["version"] + ':expired')
     state["plan_notification_keys"] = sorted(keys)
     state["plan_statuses"] = statuses
     save_state(state)
-    # Send the verified daily digest without replaying the old archive.
+    # Keep research internal unless it changes an actionable decision.
     delivered = check_new_videos(state, now, plan=plan)
-    print("Video reports delivered: %s" % delivered)
+    print("Video notifications delivered: %s" % delivered)
     state["video_release"] = plan["version"]
     state["last_plan_check"] = now.date().isoformat()
     state["last_success"] = now.isoformat()

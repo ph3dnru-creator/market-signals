@@ -54,13 +54,15 @@ class ProposalGuardTest(unittest.TestCase):
     def test_zero_amount_cancellation_is_concrete_and_not_applied(self):
         import json,copy
         from signals import load_plan
-        plan=load_plan();before=copy.deepcopy(plan)
+        plan=dict(load_plan(), balance_pending=False);before=copy.deepcopy(plan)
         data={'plan_version':plan['version'],'report':{'plan_changes':[{'row_id':'neo','side':'Не покупать','amount_rub':0,'min_price':None,'max_price':None,'reason':'Новое снижение прогноза','evidence_urls':['https://example.org/source']}]},'grounding':GROUNDING}
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory)/(VIDEO['id']+'.json')).write_text(json.dumps(data))
             key,message=va.plan_proposal(VIDEO,directory,plan)
             self.assertIn('0 ₽',message)
             self.assertIn('План пока не изменён',message)
+            self.assertNotIn('http',message)
+            self.assertIsNone(va.plan_proposal(VIDEO,directory,dict(plan,balance_pending=True)))
             self.assertEqual(plan,before)
 
 class CaptionsTest(unittest.TestCase):

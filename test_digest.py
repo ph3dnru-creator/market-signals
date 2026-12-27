@@ -128,3 +128,18 @@ class PlanDigestTest(unittest.TestCase):
                 digest.run_plan(state,self.plan,self.now.replace(year=2027,month=3,day=5))
                 self.assertEqual(send.call_count,1)
                 self.assertIn('2 782 322 ₽',send.call_args.args[0])
+
+    def test_mobile_reminders_once_and_no_links(self):
+        plan = self.plan
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(digest,'STATE',Path(directory)/'state.json'), patch.object(digest,'send') as send, patch.object(digest,'check_new_videos'), patch.object(digest,'fetch_plan_quotes',return_value={}):
+                state=digest.load_state()
+                for y,m,d in [(2026,12,27),(2026,12,29),(2026,12,30),(2027,1,15),(2027,1,16),(2027,3,4),(2027,3,5)]:
+                    digest.run_plan(state,plan,self.now.replace(year=y,month=m,day=d))
+                messages=[c.args[0] for c in send.call_args_list]
+                self.assertEqual(len(messages),4)
+                for msg in messages:
+                    self.assertNotIn('http',msg)
+                    self.assertLess(len(msg),300)
+                for msg,expected in zip(messages,['обновлён план','ИИС-3','Пересмотр','2 782 322 ₽']):
+                    self.assertIn(expected,msg)

@@ -11,7 +11,7 @@ import digest
 
 class VideoReportDeliveryTest(unittest.TestCase):
     def test_release_after_daily_check_does_not_poll_or_repeat(self):
-        plan = digest.load_plan()
+        plan = dict(digest.load_plan(), decisions_only=False)
         now = datetime(2026,12,23,11,tzinfo=ZoneInfo("Europe/Moscow"))
         with tempfile.TemporaryDirectory() as directory:
             reports = Path(directory)/"reports.jsonl"
@@ -80,7 +80,7 @@ class PlanOnlyVideoTest(unittest.TestCase):
         no_archive.start()
         self.addCleanup(no_archive.stop)
 
-    def test_checked_reports_are_grouped_without_replay(self):
+    def test_checked_reports_are_saved_silently_without_replay(self):
         from signals import load_plan
         with tempfile.TemporaryDirectory() as directory:
             baseline=Path(directory)/'baseline.json'
@@ -89,10 +89,9 @@ class PlanOnlyVideoTest(unittest.TestCase):
             video={'id':'Co8EMfLkVoc','channel':'Тест'}
             with patch.object(digest,'STATE',Path(directory)/'state.json'),patch.object(digest,'VIDEO_BASELINE',baseline),patch.object(digest,'recent_videos',return_value=[video]),patch.object(digest,'analyze_video',return_value='full report'),patch.object(digest,'plan_proposal',return_value=None),patch.object(digest,'send') as send:
                 state=digest.load_state()
-                self.assertEqual(digest.check_new_videos(state,now,load_plan()),1)
+                self.assertEqual(digest.check_new_videos(state,now,load_plan()),0)
                 self.assertEqual(digest.check_new_videos(state,now.replace(day=29),load_plan()),0)
-                send.assert_called_once()
-                self.assertIn("full report",send.call_args.args[0])
+                send.assert_not_called()
                 self.assertIn(video['id'],state['video_reviewed_ids'])
                 self.assertEqual(state['video_pending'],{})
 
@@ -108,7 +107,7 @@ class PlanOnlyVideoTest(unittest.TestCase):
 
 class ArchiveTest(unittest.TestCase):
     def test_batch_ack_and_restored_public_video(self):
-        plan = digest.load_plan()
+        plan = dict(digest.load_plan(), decisions_only=False)
         now = datetime(2026,12,23,11,tzinfo=ZoneInfo("Europe/Moscow"))
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)/"reports.jsonl"

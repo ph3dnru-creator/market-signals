@@ -51,30 +51,19 @@ def format_plan_change(plan, previous):
     current = plan_snapshot(plan)
     if previous == current:
         return None
-    if plan.get("balance_pending") and not (previous or {}).get("balance_pending"):
-        return "📋 Капитал · обновлён план\n\n" + plan["summary"] + "\n\n" + plan["dashboard_url"]
-    if previous is None:
-        entries = [f"{row['asset']}: первый транш {rub(row['first_tranche_rub'])}; {row['price']}."
-                   for row in plan['rows'] if row.get('symbol')]
-        return ("📋 Капитал · обновлён план\n\n"
-                "Сейчас: новых рискованных покупок 0 ₽.\n"
-                f"Сохраняем ликвидно: {rub(plan['free_capital_rub'])}.\n\n"
-                + '\n'.join(entries) + '\n'
-                + ("Брокер подтверждён; дополнительно проверяем цену и новости. " if plan['broker_ready'] else "До подтверждения брокера заявки не ставим. ")
-                + f"Общий лимит темы {rub(plan['theme_cap_rub'])} включён в свободный бюджет.\n\n"
-                "Старые покупки валюты на 22 млн ₽ и крипты на 10,7 млн ₽ сняты с исполнения.\n"
-                "Выводы по видео — одной сводкой.\n\n" + plan["dashboard_url"])
+    if previous is None or (plan.get("balance_pending") and not previous.get("balance_pending")):
+        return "Капитал · обновлён план\n\n" + plan["summary"]
     old = {r["id"]: r for r in previous.get("rows", [])}
     changed = [r for r in current["rows"] if old.get(r["id"]) != r]
     lines = ["📋 Капитал · изменился план", ""]
+    if plan.get("balance_pending") and changed:
+        lines.append("Новых покупок нет.\n")
     for row in changed:
-        before = old.get(row["id"])
-        if before and all(before.get(k) == row.get(k) for k in ("side", "budget_rub", "first_tranche_rub", "price", "min_price", "max_price")):
-            lines += [row["asset"], row["when"], row["wait_for"], ""]
-            continue
-        lines += [row["asset"], "Было: " + (f"{before['side']}; первый транш {rub(before['first_tranche_rub'])}; {before['price']}" if before else "строки не было"),
-                  f"Теперь: {row['side']}; первый транш {rub(row['first_tranche_rub'])}; {row['price']}",
-                  "Ждём: " + row["wait_for"], ""]
+        if plan.get("balance_pending") or not row["first_tranche_rub"]:
+            lines += [row["asset"] + " · " + row["side"], row["wait_for"], ""]
+        else:
+            lines += [row["asset"] + " · " + row["side"], "Первый транш " + rub(row["first_tranche_rub"]),
+                      row["price"], row["when"], ""]
     if previous.get("broker_ready") != current["broker_ready"]:
         lines += ["Брокер: " + ("маршрут подтверждён; дополнительно требуется цена входа." if plan["broker_ready"] else "покупки заблокированы до подтверждения маршрута."), ""]
     if previous.get("free_capital_rub") != current["free_capital_rub"]:
@@ -89,9 +78,10 @@ def format_plan_change(plan, previous):
                       "Резерв на все оставшиеся платежи " + rub(sum(o['amount_rub'] for o in outstanding)) + ".", ""]
         else:
             lines += ["Все платежи по графику закрыты.", ""]
-    # Whole rows may exceed Telegram's limit; the dashboard holds the full diff.
+    if previous.get('balance_pending') and not current['balance_pending']:
+        lines.append('Бюджет сверён. Перед сделкой проверяем цену и доступность покупки.')
     message = "\n".join(lines)
-    return message[:3400] + "\n\n" + plan["dashboard_url"]
+    return message.strip() if len(lines) > 2 else None
 
 
 def evaluate_plan(plan, quotes, previous, now):
@@ -125,12 +115,10 @@ def evaluate_plan(plan, quotes, previous, now):
 
 def format_plan_entry(event):
     row, quote = event["row"], event["quote"]
-    return (f"🔔 Капитал · выполнено ценовое условие\n\n{row['asset']}\n"
-            f"Действие: проверить свежие новости и подготовить покупку на {rub(row['first_tranche_rub'])}.\n"
-            f"Лимит цены: {row['price']}.\n"
-            f"Цена источника: {quote['price']:.2f} {quote['currency']}.\n\n"
-            f"Почему: {row['reason']}\n"
-            "Остальные транши не покупать. Сделка автоматически не совершается; брокерская цена и комиссии проверяются перед заявкой.")
+    return (f"{row['asset']} · {quote['price']:.2f} {quote['currency']}\n\n"
+            f"Возможная покупка на {rub(row['first_tranche_rub'])} с комиссиями.\n"
+            f"Цена по плану — {row['price']}. Заявка не выставлена.")
+
 
 RULES = (
     ("btc_down", "BTC ниже $57 735", "btc", lambda q: q["btc"] < 57735,

@@ -216,12 +216,14 @@ def plan_proposal(video, cache_dir, plan):
     key = hashlib.sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
     from signals import rub
     price = f'{lower}–{upper} {row["currency"]}' if side == 'Купить' else 'заявку не ставить'
-    message = (f"💡 Капитал · предложение изменить план\n\n{row['asset']}\n"
-               f"Было: первый транш {rub(row['first_tranche_rub'])}; {row['price']}.\n"
-               f"Предлагаю: {side.lower()}, {rub(amount)}; {price}.\n\n"
-               f"Почему: {reason[:650]}\n\n"
-               "План пока не изменён. Это одно предложение для согласования в чате, не исполненная сделка.\n"
-               f"Видео: https://www.youtube.com/watch?v={video['id']}\n" + '\n'.join(urls[:2]))
+    if plan.get("decisions_only") and (plan.get("balance_pending") or (side == "Купить" and datetime.now(ZoneInfo("Europe/Moscow")).date() > datetime.fromisoformat(plan["review_by"]).date())):
+        return None
+    reason = " ".join(re.sub(r"https?://\\S+", "", reason).split())
+    if len(reason) > 180:
+        reason = reason[:176].rsplit(" ", 1)[0] + "…"
+    message = (f"{row['asset']} · предложение\n\n"
+               f"{side} · {rub(amount)} · {price}\n\n"
+               f"{reason}\n\nПлан пока не изменён.")
     if len(message.encode('utf-16-le')) // 2 > 3900:
         raise AnalysisError('Plan proposal exceeds Telegram limit')
     return key, message
