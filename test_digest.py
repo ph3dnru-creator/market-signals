@@ -146,6 +146,9 @@ class PlanDigestTest(unittest.TestCase):
 class PaperAgentTest(unittest.TestCase):
     def setUp(self):
         import capital_short as sim
+        mock_data = patch.object(sim,"spike_data",return_value={})
+        self.data = mock_data.start()
+        self.addCleanup(mock_data.stop)
         self.s = sim
         self.d = sim.START
         self.m = unittest.mock.Mock()
@@ -156,6 +159,42 @@ class PaperAgentTest(unittest.TestCase):
         step = self.s.HOUR if interval == '1h' else self.s.DAY
         return [dict(open=100, close=90 if k == end-step else 100,
                      low=99, high=101, volume=20000) for k in range(start,end,step)]
+
+    def test_spike_unlimited_daily_shared_cap(self):
+        s=self.s
+        now=self.d+10*s.HOUR
+        state=dict(started=1,days={"28.12":dict(trades=[dict(rule="A",price=100,symbol="AB")])})
+        bars=[(100,101,99,100,1000)]*302
+        bars[299]=(120,121,119,120,120000)
+        bars[300]=(118,119,116,117,1000)
+        self.assertIsNone(s.spike_signal(bars[:300]+[(120,121,119,120,1000)],301))
+        self.data.return_value={sym:bars for sym in s.SPIKE_SYMBOLS}
+        notes=[]
+        s.spikes(state,self.m,now,notes)
+        self.assertEqual(len(notes),5)
+        s.spikes(state,self.m,now,notes)
+        self.assertEqual(len(notes),5)
+        bars[301]=(100,120,70,100,1000)
+        bars.append((100,))
+        s.spikes(state,self.m,now+s.STEP,notes)
+        trades=state["days"]["28.12"]["trades"]
+        self.assertEqual(len(trades),11)
+        self.assertTrue(all(x["reason"]=="стоп" for x in trades[1:6]))
+        self.assertEqual(sum("net" not in x for x in trades),6)
+
+    def test_midnight_spike_survives_daily_open(self):
+        s=self.s
+        state=dict(started=1,days={})
+        bars=[(100,101,99,100,1000)]*302
+        bars[299]=(120,121,119,120,120000)
+        bars[300]=(118,119,116,117,1000)
+        self.data.return_value={sym:bars for sym in s.SPIKE_SYMBOLS}
+        s.tick(state,self.m,self.d)
+        self.data.return_value={}
+        with patch.object(s,"leaders",return_value=[[(.1,"AB")],0]):
+            s.tick(state,self.m,self.d+4*s.HOUR)
+        self.assertEqual(len(state["days"]["28.12"]["trades"]),6)
+        self.assertTrue(all(t["rule"]=="C" for t in state["days"]["28.12"]["trades"]))
 
     def test_limit_no_lookahead_and_finish(self):
         s=self.s
