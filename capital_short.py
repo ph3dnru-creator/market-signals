@@ -15,7 +15,8 @@ SIZE = 15
 CAP = 90
 BOOK = 500
 COST = 0.0015
-RULES = ("A", "B", "C")
+RULES = ("A", "B", "C", "E")
+SPIKES = ("C", "E")
 STEP = HOUR // 12
 TITLE = "Капитал · Шорты · СИМУЛЯЦИЯ"
 # Frozen universe used in the original backtest, BTC only defines the regime.
@@ -66,6 +67,18 @@ class Market:
                           endTime=end-1, limit=count+2)
         by_time = {int(r["time"]): r for r in data}
         return [by_time[k] for k in range(start, end, step)]
+
+    def oi_change(self, symbol, t):
+        # Both observations precede entry. Do not substitute current OI on gaps.
+        pair = symbol.replace("-", "")
+        params = urlencode(dict(symbol=pair, period="5m", startTime=t-13*STEP,
+                                endTime=t-STEP, limit=14))
+        rows = json.loads(self.get("https://fapi.binance.com/futures/data/openInterestHist?" + params, tries=1))
+        if not isinstance(rows, list):
+            raise ValueError("Invalid OI")
+        oi = {int(r["timestamp"]): positive(r["sumOpenInterest"]) for r in rows
+              if r["symbol"] == pair}
+        return oi[t-STEP] / oi[t-13*STEP] - 1
 
     def funding(self, symbol, start, end, entry):
         if end <= start:
@@ -176,7 +189,8 @@ def close_trade(market, trade, start, exit_time, price, why):
         rate,estimate = market.funding(symbol,start,exit_time,entry)
     except (OSError, KeyError, ValueError, TypeError):
         rate,estimate = -.0005, True
-    fees = trade['amount']*COST*(1+price/entry)
+    exit_cost = .0002 if trade["rule"] == "E" and why == "цель" else COST
+    fees = trade['amount']*(COST+exit_cost*price/entry)
     funding = rate*trade['amount']
     trade.pop('unpriced',None)
     trade.update(exit=price, reason=why, hour=exit_time, fees=fees,
@@ -259,7 +273,7 @@ def tick(state, market, now):
         return (TITLE+"\n28 декабря — 3 января · только виртуальные сделки\n\n"
                 "A · после роста от 5%, цель −10%.\nB · ждём отката за 4 часа.\n"
                 "Обе стратегии требуют слабого BTC. Стоп +15%.\n\n"
-                "По 500 виртуальных USDT, вход 15, всего до 90 одновременно.\n"
+                "По 500 виртуальных USDT, A/B/C по 15, E 1% маржи ×10, всего до 90 одновременно.\n"
                 +reason+"\n"+("Фильтр пройден." if active else "Пока без входа."))
     notes = []
     for day in range(START,END,DAY):
@@ -274,8 +288,8 @@ def tick(state, market, now):
                 continue
             enabled = not any(t.get('unpriced') for d in days.values() for t in d['trades']) and sum(totals(days)) > -BOOK*.1 and min(totals(days)) > -BOOK*.05
             d = days[key] = open_day(market,day,enabled)
-            occupied = sum("net" not in t for t in prior) + sum("net" not in t for rec in days.values() if rec is not d for t in rec["trades"])
-            slots = max(0, CAP//SIZE - occupied)
+            occupied = sum(t["amount"] for t in prior if "net" not in t) + sum(t["amount"] for rec in days.values() if rec is not d for t in rec["trades"] if "net" not in t)
+            slots = max(0, int((CAP - occupied)//SIZE))
             if len(d["trades"]) > slots:
                 del d["trades"][slots:]
                 notes.append("Часть входов A/B пропущена по общему лимиту.")
@@ -287,10 +301,10 @@ def tick(state, market, now):
                 for t in d['trades']:
                     notes.append(f"{t['rule']} · {t['symbol']} +{t['change']:.1%} за сутки, 4 ч {t['pullback']:+.1%} · {t['amount']} USDT по {t['price']:.7g}")
                 notes.extend(d['skipped'])
-                notes.append(f"Входы {(occupied+len(d['trades']))*SIZE}/{CAP} USDT · вне выборки {d['missing']}")
+                notes.append(f"Входы {occupied+len(d['trades'])*SIZE:.6g}/{CAP} USDT · вне выборки {d['missing']}")
             d["trades"].extend(prior)
         for t in days[key]['trades']:
-            if 'net' in t or t["rule"] == "C":
+            if 'net' in t or t["rule"] in SPIKES:
                 continue
             try:
                 settle(market,day,t,now)
@@ -309,8 +323,10 @@ def tick(state, market, now):
     if START <= now and (now < END or "cursor" in state):
         spikes(state, market, now, notes)
     if now >= END:
+        if state.get("oi_missing"):
+            notes.append(f"E · проверок без открытого интереса: {state['oi_missing']}.")
         if state.get("spike_gap"):
-            notes.append("C · были пропуски данных.")
+            notes.append("C/E · были пропуски данных.")
         if any("net" not in t for d in days.values() for t in d["trades"]):
             notes.append("Неполный итог. Есть сделки без цены выхода, они исключены.")
         state['done'] = True
@@ -369,7 +385,7 @@ def spikes(state, market, now, notes):
     days = state["days"]
     if first > last:
         return
-    trades = [t for d in days.values() for t in d["trades"] if t["rule"]=="C"]
+    trades = [t for d in days.values() for t in d["trades"] if t["rule"] in SPIKES]
     active = {t["symbol"]:t for t in trades if "net" not in t}
     exited = {t["symbol"]:t["hour"] for t in trades if "net" in t}
     if last-first > 48*HOUR:
@@ -382,15 +398,15 @@ def spikes(state, market, now, notes):
         data = spike_data(market, first, last)
     except (OSError, ValueError):
         data = {}
-    print(f"Capital Short C: {len(data)}/{len(SPIKE_SYMBOLS)} symbols, {1+(last-first)//STEP} intervals", flush=True)
+    print(f"Capital Short C/E: {len(data)}/{len(SPIKE_SYMBOLS)} symbols, {1+(last-first)//STEP} intervals", flush=True)
     if len(data) < .9*len(SPIKE_SYMBOLS) or active.keys()-data.keys():
         if now >= END or last-first >= 3*HOUR:
             state["spike_gap"] = True
         if now >= END:
-            notes.append("C · неполные данные для итога.")
+            notes.append("C/E · неполные данные для итога.")
         return
     latest_allocation = max((d+4*HOUR for d in range(START,END,DAY)
-        if any(r["rule"]!="C" for r in days.get(
+        if any(r["rule"] not in SPIKES for r in days.get(
             datetime.fromtimestamp(d/1000,timezone.utc).strftime("%d.%m"),{}).get("trades",[]))), default=START)
     fee_days = {}
     for k,t in enumerate(range(first,last+STEP,STEP),301):
@@ -399,10 +415,14 @@ def spikes(state, market, now, notes):
             o,h,l,_,_ = data[sym][k-1]
             entry = pos["price"]
             when = t-STEP
-            if h >= entry*1.15:
-                price,why = max(o,entry*1.15),"стоп"
-            elif l <= entry*.85:
-                price,why = entry*.85,"цель"
+            is_e = pos["rule"] == "E"
+            stop, target = (1.03, .90) if is_e else (1.15, .85)
+            if is_e and o >= entry*1.10/1.01:
+                price,why = entry*1.10,"ликвидация по оценке"
+            elif h >= entry*stop:
+                price,why = max(o,entry*stop),"стоп"
+            elif l <= entry*target*(.999 if is_e else 1):
+                price,why = entry*target,"цель"
             elif t >= min(pos["start"]+12*HOUR,END):
                 price,why,when = data[sym][k][0],"по времени",t
             else:
@@ -410,7 +430,7 @@ def spikes(state, market, now, notes):
             close_trade(market,pos,pos["start"],when,price,why)
             exited[sym] = when
             del active[sym]
-            label = "C+D" if pos.get("d_match") else "C"
+            label = "C+D" if pos.get("d_match") else pos["rule"]
             notes.append(f"{label} · {clock} МСК · {sym} · {why} по {price:.7g} · {pos['net']:+.2f} USDT" +
                          (" (финансирование оценочно)" if pos["estimated"] else ""))
         if t >= END:
@@ -418,7 +438,7 @@ def spikes(state, market, now, notes):
         day = t//DAY*DAY
         key = datetime.fromtimestamp(day/1000,timezone.utc).strftime("%d.%m")
         # A/B use hourly candles. Reserve the entire hour containing their exit.
-        held = sum(r["rule"]!="C" and (r.get("unpriced") or
+        held = sum(r["rule"] not in SPIKES and (r.get("unpriced") or
                    (d==key and t < r.get("hour",END)+HOUR))
                    for d,rec in days.items() for r in rec["trades"])
         # Do not recreate entries across a daily allocation already made by A/B.
@@ -437,9 +457,28 @@ def spikes(state, market, now, notes):
             if signal and t-signal[2]*STEP > exited.get(sym,0):
                 picks.append((-signal[0],sym,signal[1],t-signal[2]*STEP))
         for neg,sym,gain,signal_time in sorted(picks):
-            if (held+len(active)+1)*SIZE > CAP:
+            free = CAP - held*SIZE - sum(p["amount"] for p in active.values())
+            if free < SIZE:
                 break
             entry = data[sym][k][0]
+            # E takes priority on a shared signal. Never stack C and E.
+            amount = (BOOK + pnl[RULES.index("E")]) * .10
+            if data[sym][k-1][3] > data[sym][k-13][3] and amount <= free:
+                try:
+                    change = market.oi_change(sym, t)
+                except (HTTPException, OSError, KeyError, TypeError, ValueError, OverflowError):
+                    state["oi_missing"] = state.get("oi_missing", 0) + 1
+                else:
+                    if change < -.03 - 1e-12:
+                        pos = dict(rule="E", symbol=sym, start=t, price=entry,
+                                   amount=amount, ratio=-neg, change=gain, oi=change)
+                        active[sym] = pos
+                        days.setdefault(key,dict(early=True,trades=[]))["trades"].append(pos)
+                        notes.append(f"E · {clock} МСК · шорт {sym} по {entry:.7g}\n"
+                                     f"За сутки {gain:+.1%}, оборот ×{-neg:.1f}. За час цена выросла, открытый интерес {change:+.2%}.\n"
+                                     f"10× · маржа {amount/10:.2f} · позиция {amount:.2f} USDT\n"
+                                     f"Стоп {entry*1.03:.7g} · цель {entry*.90:.7g} · до 12 ч")
+                        continue
             pos = dict(rule="C",symbol=sym,start=t,price=entry,amount=SIZE,ratio=-neg,change=gain)
             signal_day = signal_time//DAY*DAY
             if signal_day not in fee_days:

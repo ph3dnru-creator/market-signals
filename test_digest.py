@@ -152,6 +152,7 @@ class PaperAgentTest(unittest.TestCase):
         self.s = sim
         self.d = sim.START
         self.m = unittest.mock.Mock()
+        self.m.oi_change.return_value = 0.
         self.m.funding.return_value = (-.001, False)
         self.m.bars.side_effect = self.bars
 
@@ -191,6 +192,40 @@ class PaperAgentTest(unittest.TestCase):
         self.assertIn("D · внутри C · 1 из 2",result)
         self.assertIn("Всего +6.00",result)
         self.m.get.assert_not_called()
+
+    def test_e_shared_cap_exit_and_summary(self):
+        s = self.s
+        now = self.d + s.HOUR
+        state = dict(started=1, days={})
+        bars = [(100,101,99,100,1000)]*302
+        bars[299:301] = [(120,121,119,120,120000),(118,119,116,117,1000)]
+        self.data.return_value = {sym:bars for sym in s.SPIKE_SYMBOLS}
+        self.m.oi_change.return_value = -.04
+        notes = []
+        s.spikes(state,self.m,now,notes)
+        trades = state["days"]["28.12"]["trades"]
+        self.assertEqual([x["amount"] for x in trades], [50,15,15])
+        self.assertEqual(len(set(x["symbol"] for x in trades)), 3)
+        self.assertEqual(trades[0]["rule"],"E")
+        s.spikes(state,self.m,now,notes)
+        self.assertEqual(len(trades),3)
+        bars[301] = (100,102,89,91,1000)
+        bars.append((91,))
+        self.data.return_value = {sym:bars[1:] for sym in s.SPIKE_SYMBOLS}
+        s.spikes(state,self.m,now+s.STEP,notes)
+        self.assertAlmostEqual(trades[0]["net"],50*(.1-.001-.0015-.0002*.9))
+        self.assertIn("E · 1 сделок",s.summary(state["days"]))
+
+    def test_e_time_alignment(self):
+        s = self.s
+        t = self.d
+        rows = [dict(symbol="BTCUSDT", timestamp=t-i*s.STEP, sumOpenInterest=v)
+                for i,v in [(13,100),(1,95),(0,150)]]
+        m = s.Market(lambda *args,**kwargs: s.json.dumps(rows))
+        self.assertAlmostEqual(m.oi_change("BTC-USDT",t),-.05)
+        rows.pop(1)
+        with self.assertRaises(KeyError):
+            m.oi_change("BTC-USDT",t)
 
     def test_spike_unlimited_daily_shared_cap(self):
         s=self.s
