@@ -160,6 +160,38 @@ class PaperAgentTest(unittest.TestCase):
         return [dict(open=100, close=90 if k == end-step else 100,
                      low=99, high=101, volume=20000) for k in range(start,end,step)]
 
+    def test_fee_window_and_missing(self):
+        import json
+        s=self.s
+        series=[[(self.d-i*s.DAY)//1000,1e6 if i<2 else 70 if i<9 else 100] for i in range(37)]
+        self.m.get.return_value=json.dumps(dict(totalDataChart=series))
+        self.assertAlmostEqual(s.fee_change(self.m,"ARB",self.d),-.30)
+        self.m.get.return_value=json.dumps(dict(totalDataChart=series[:-1]))
+        self.assertRaises(KeyError,s.fee_change,self.m,"ARB",self.d)
+        self.m.get.side_effect=TimeoutError()
+        self.assertEqual(s.daily_fees({},self.m,self.d),{})
+
+    def test_d_is_subset_and_not_additive(self):
+        s=self.s
+        now=self.d+8*s.HOUR
+        state=dict(started=1,days={},d_fees={str(self.d):{"AAVE":-.3,"ACE":-.20}})
+        bars=[(100,101,99,100,1000)]*302
+        bars[299]=(120,121,119,120,120000)
+        bars[300]=(118,119,116,117,1000)
+        self.data.return_value={sym:bars for sym in s.SPIKE_SYMBOLS}
+        notes=[]
+        s.spikes(state,self.m,now,notes)
+        trades=state["days"]["28.12"]["trades"]
+        self.assertEqual([t["symbol"] for t in trades if t["d_match"]],["AAVE-USDT"])
+        self.assertEqual(sum("C+D" in line for line in notes),1)
+        self.assertEqual(sum(t["amount"] for t in trades),s.CAP)
+        for t in trades:
+            t["net"]=1.
+        result=s.summary(state["days"])
+        self.assertIn("D · внутри C · 1 из 2",result)
+        self.assertIn("Всего +6.00",result)
+        self.m.get.assert_not_called()
+
     def test_spike_unlimited_daily_shared_cap(self):
         s=self.s
         now=self.d+10*s.HOUR

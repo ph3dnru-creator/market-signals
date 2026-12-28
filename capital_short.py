@@ -1,6 +1,7 @@
 """Seven UTC sessions of paper trading. Public market data only, no order API."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import math
 import time
@@ -188,11 +189,60 @@ def totals(days):
     return [sum(t['net'] for t in closed if t['rule']==r) for r in RULES]
 
 
+# D selects a subset of C. Never add duplicate exposure or P&L to RULES.
+FEE_CHAINS = dict(ETH="Ethereum", ARB="Arbitrum", OP="Optimism", AVAX="Avalanche",
+    SUI="Sui", APT="Aptos", NEAR="Near", INJ="Injective", ADA="Cardano",
+    ALGO="Algorand", IOTX="IoTeX", FIL="Filecoin", SOL="Solana", MOVE="Movement",
+    STX="Stacks", XRP="XRPL", STRK="Starknet", SEI="Sei", IMX="Immutable%20zkEVM",
+    DYDX="dYdX")
+FEE_PROTOCOLS = dict(AAVE="aave", LDO="lido", CRV="curve-finance", UNI="uniswap",
+    RUNE="thorchain", JUP="jupiter", ENA="ethena", ONDO="ondo-finance", BLUR="blur")
+
+
+def fee_change(market, symbol, day):
+    if symbol in FEE_CHAINS:
+        path = "overview/fees/" + FEE_CHAINS[symbol]
+    else:
+        path = "summary/fees/" + FEE_PROTOCOLS[symbol]
+    url = "https://api.llama.fi/" + path + "?excludeTotalDataChartBreakdown=true"
+    response = json.loads(market.get(url, tries=1))
+    # Exclude today and yesterday. No forward fill across missing days.
+    series = {int(ts)*1000: value for ts,value in response["totalDataChart"]}
+    values = [float(series[day-i*DAY]) for i in range(2,37)]
+    if not all(math.isfinite(v) and v >= 0 for v in values) or not sum(values[7:]):
+        raise ValueError("Invalid daily fees")
+    return 4*sum(values[:7])/sum(values[7:])-1
+
+
+def daily_fees(state, market, day):
+    cache = state.setdefault("d_fees", {})
+    key = str(day)
+    if key in cache:
+        return cache[key]
+    def fetch(symbol):
+        try:
+            return symbol, fee_change(market, symbol, day)
+        except (HTTPException, OSError, TypeError, KeyError, ValueError, OverflowError):
+            return symbol, None
+    symbols = sorted(set(FEE_CHAINS) | set(FEE_PROTOCOLS))
+    with ThreadPoolExecutor(4) as pool:
+        result = {s:v for s,v in pool.map(fetch, symbols) if v is not None}
+    print(f"Capital Short D: {len(result)}/{len(symbols)} fee series, shared C entries", flush=True)
+    if len(result) >= .9*len(symbols):
+        cache[key] = result
+    return result
+
+
 def summary(days):
     lines = [TITLE,"Итог 7 дней · 28.12–03.01"]
     for rule,pnl in zip(RULES,totals(days)):
         trades = [t for d in days.values() for t in d['trades'] if t['rule']==rule and 'net' in t]
         lines.append(f"{rule} · {len(trades)} сделок · {sum(t['net']>0 for t in trades)} в плюс · {pnl:+.2f} USDT")
+    checked = [t for d in days.values() for t in d["trades"] if "fee_change" in t and "net" in t]
+    selected = [t for t in checked if t.get("d_match")]
+    known = sum(t["fee_change"] is not None for t in checked)
+    lines.append(f"D · внутри C · {len(selected)} из {known} с данными · "
+                 f"{sum(t['net'] for t in selected):+.2f} USDT · без данных {len(checked)-known}.")
     lines.append(f"Всего {sum(totals(days)):+.2f} USDT после расходов. Пропущено дней из-за данных: {sum(bool(d.get('gap')) for d in days.values())}.")
     lines.append("Тест остановлен. Реальные сделки отключены.")
     return '\n'.join(lines)
@@ -342,6 +392,7 @@ def spikes(state, market, now, notes):
     latest_allocation = max((d+4*HOUR for d in range(START,END,DAY)
         if any(r["rule"]!="C" for r in days.get(
             datetime.fromtimestamp(d/1000,timezone.utc).strftime("%d.%m"),{}).get("trades",[]))), default=START)
+    fee_days = {}
     for k,t in enumerate(range(first,last+STEP,STEP),301):
         clock = datetime.fromtimestamp((t+3*HOUR)/1000,timezone.utc).strftime("%H:%M")
         for sym,pos in list(active.items()):
@@ -359,7 +410,8 @@ def spikes(state, market, now, notes):
             close_trade(market,pos,pos["start"],when,price,why)
             exited[sym] = when
             del active[sym]
-            notes.append(f"C · {clock} МСК · {sym} · {why} по {price:.7g} · {pos['net']:+.2f} USDT" +
+            label = "C+D" if pos.get("d_match") else "C"
+            notes.append(f"{label} · {clock} МСК · {sym} · {why} по {price:.7g} · {pos['net']:+.2f} USDT" +
                          (" (финансирование оценочно)" if pos["estimated"] else ""))
         if t >= END:
             break
@@ -375,20 +427,29 @@ def spikes(state, market, now, notes):
         pnl = totals(days)
         if min(pnl) <= -BOOK*.05 or sum(pnl) <= -BOOK*.1:
             continue
+        if day not in fee_days:
+            fee_days[day] = daily_fees(state, market, day)
         picks = []
         for sym,a in data.items():
             if sym in active:
                 continue
             signal = spike_signal(a,k)
             if signal and t-signal[2]*STEP > exited.get(sym,0):
-                picks.append((-signal[0],sym,signal[1]))
-        for neg,sym,gain in sorted(picks):
+                picks.append((-signal[0],sym,signal[1],t-signal[2]*STEP))
+        for neg,sym,gain,signal_time in sorted(picks):
             if (held+len(active)+1)*SIZE > CAP:
                 break
             entry = data[sym][k][0]
             pos = dict(rule="C",symbol=sym,start=t,price=entry,amount=SIZE,ratio=-neg,change=gain)
+            signal_day = signal_time//DAY*DAY
+            if signal_day not in fee_days:
+                fee_days[signal_day] = daily_fees(state, market, signal_day)
+            change = fee_days[signal_day].get(sym.split("-")[0])
+            pos.update(fee_change=change, d_match=change is not None and change < -.20)
+            label = "C+D" if pos["d_match"] else "C"
+            detail = f"\nD · сборы за неделю {change:+.1%} к средней за 28 дней." if pos["d_match"] else ""
             active[sym] = pos
             days.setdefault(key,dict(early=True,trades=[]))["trades"].append(pos)
-            notes.append(f"C · {clock} МСК · шорт {sym} на {SIZE} USDT по {entry:.7g}\n"
-                         f"За сутки {gain:+.1%}, оборот ×{-neg:.1f}, пробит минимум. Цель {entry*.85:.7g}, стоп {entry*1.15:.7g}.")
+            notes.append(f"{label} · {clock} МСК · шорт {sym} на {SIZE} USDT по {entry:.7g}\n"
+                         f"За сутки {gain:+.1%}, оборот ×{-neg:.1f}, пробит минимум. Цель {entry*.85:.7g}, стоп {entry*1.15:.7g}.{detail}")
     state["cursor"] = last+STEP
