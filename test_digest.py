@@ -158,7 +158,7 @@ class PaperAgentTest(unittest.TestCase):
 
     def bars(self, symbol, interval, start, end):
         step = self.s.HOUR if interval == '1h' else self.s.DAY
-        return [dict(open=100, close=90 if k == end-step else 100,
+        return [dict(open=100, close=90 if symbol!='ETH-USDT' and k == end-step else 100,
                      low=99, high=101, volume=20000) for k in range(start,end,step)]
 
     def test_fee_window_and_missing(self):
@@ -192,6 +192,43 @@ class PaperAgentTest(unittest.TestCase):
         self.assertIn("D · внутри C · 1 из 2",result)
         self.assertIn("Всего +6.00",result)
         self.m.get.assert_not_called()
+
+    def test_f_partial_and_tail_after_week(self):
+        s = self.s
+        day = s.END-s.DAY
+        state = dict(started=1,days={})
+        notes = []
+        rows = [dict(open=100,high=101,close=100)]*199+[dict(open=101,high=102,close=96)]
+        self.assertIsNone(s.f_signal(rows[:59]))
+        self.m.bars.side_effect = None
+        self.m.bars.return_value = rows
+        s.f_tick(state,self.m,day,notes)
+        pos = state["days"]["03.01"]["trades"][0]
+        self.assertEqual(pos["amount"],50)
+        s.f_tick(state,self.m,day,notes)
+        self.assertEqual(len(notes),1)
+        self.m.bars.return_value = [dict(open=100,high=101,low=89)]*24
+        self.assertIn("F открыта",s.tick(state,self.m,s.END))
+        self.assertEqual(len(pos["parts"]),1)
+        self.assertIsNone(s.tick(state,self.m,s.END))
+        self.m.bars.return_value = [dict(open=88,high=91,low=69)]
+        self.assertIn("закрыто полностью",s.tick(state,self.m,s.END+s.HOUR))
+        self.assertEqual(len(pos["parts"]),3)
+        self.assertAlmostEqual(pos["net"],50*(.2-.001-.0015*1.8))
+        self.assertTrue(state["done"])
+
+    def test_f_stop_after_partial_and_shared_budget(self):
+        s = self.s
+        state = dict(started=1,days={"28.12":dict(trades=[dict(rule="E",symbol="X",amount=50)])})
+        s.f_tick(state,self.m,self.d,[])
+        self.m.bars.assert_not_called()
+        p = dict(rule="F",symbol="ETH-USDT",price=100,start=self.d,amount=50,parts=[],cursor=self.d)
+        state["days"]["28.12"]["trades"] = [p]
+        self.m.bars.side_effect = None
+        self.m.bars.return_value = [dict(open=100,high=102,low=90),dict(open=99,high=105,low=68)]
+        s.f_tick(state,self.m,self.d+2*s.HOUR,[])
+        self.assertEqual([x["exit"] for x in p["parts"]],[90,104])
+        self.assertAlmostEqual(sum(x["amount"] for x in p["parts"]),50)
 
     def test_e_shared_cap_exit_and_summary(self):
         s = self.s
