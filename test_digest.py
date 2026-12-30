@@ -190,7 +190,7 @@ class PaperAgentTest(unittest.TestCase):
             t["net"]=1.
         result=s.summary(state["days"])
         self.assertIn("D · внутри C · 1 из 2",result)
-        self.assertIn("Всего +6.00",result)
+        self.assertIn("После расходов: +6.00",result)
         self.m.get.assert_not_called()
 
     def test_f_partial_and_tail_after_week(self):
@@ -212,7 +212,7 @@ class PaperAgentTest(unittest.TestCase):
         self.assertEqual(len(pos["parts"]),1)
         self.assertIsNone(s.tick(state,self.m,s.END))
         self.m.bars.return_value = [dict(open=88,high=91,low=69)]
-        self.assertIn("закрыто полностью",s.tick(state,self.m,s.END+s.HOUR))
+        self.assertIn("Все части закрыты",s.tick(state,self.m,s.END+s.HOUR))
         self.assertEqual(len(pos["parts"]),3)
         self.assertAlmostEqual(pos["net"],50*(.2-.001-.0015*1.8))
         self.assertTrue(state["done"])
@@ -251,7 +251,7 @@ class PaperAgentTest(unittest.TestCase):
         self.data.return_value = {sym:bars[1:] for sym in s.SPIKE_SYMBOLS}
         s.spikes(state,self.m,now+s.STEP,notes)
         self.assertAlmostEqual(trades[0]["net"],50*(.1-.001-.0015-.0002*.9))
-        self.assertIn("E · 1 сделок",s.summary(state["days"]))
+        self.assertIn("E · +4.87 USDT · закрыто 1",s.summary(state["days"]))
 
     def test_e_time_alignment(self):
         s = self.s
@@ -365,3 +365,44 @@ class PaperAgentTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MobileNotificationTest(unittest.TestCase):
+    def test_preview_once_and_cards(self):
+        state = {}
+        def ok(method, fields, photo=None, **kw):
+            self.assertIn("ТЕСТ", fields.get("caption",fields.get("text")))
+            if method == "sendPhoto":
+                self.assertTrue(photo.startswith(b"\x89PNG"))
+                self.assertIn("СИМУЛЯЦИЯ",fields["caption"])
+                self.assertIn("cap:open",fields["reply_markup"])
+            return dict(photo=bool(photo),message_id=1)
+        with patch.object(digest, "telegram", side_effect=ok) as api, patch.object(
+                digest, "save_state"), patch.object(digest,"CHAT_ID","1"), patch.dict(
+                digest.os.environ, CAPITAL_PREVIEW_UNTIL=str(int(digest.time.time()+300))), patch.object(digest.time,"sleep"):
+            self.assertTrue(digest.preview_notifications(state))
+            self.assertFalse(digest.preview_notifications(state))
+            self.assertNotIn("paper_20261228",state)
+            self.assertEqual([x.args[0] for x in api.call_args_list],
+                             ["sendMessage","sendPhoto","sendPhoto","sendMessage"])
+
+    def test_html_and_access(self):
+        self.assertIn("&lt;tag&gt; &amp;", digest.telegram_text("Видео\n<tag> & текст"))
+        query = {"id":"q", "data":"cap:stats","from":{"id":2},"message":{"chat":{"id":1}}}
+        with patch.object(digest,"CHAT_ID","1"), patch.object(digest,"telegram") as api, patch.object(
+                digest,"load_state",return_value={}):
+            digest.handle_button(query)
+            api.assert_not_called()
+            query["from"]["id"]=1
+            digest.handle_button(query)
+            self.assertEqual(api.call_count,2)
+            self.assertIn("Закрыто",api.call_args.args[1]["text"])
+
+    def test_partial_delivery_resumes(self):
+        state = {}
+        with patch("digest.save_state"), patch("digest.send",side_effect=[1,RuntimeError(),2]) as send, patch(
+                "capital_short.tick",return_value="first\fsecond") as tick, patch.object(digest.time,"sleep"):
+            digest.paper_run(state)
+            digest.paper_run(state)
+            self.assertEqual(tick.call_count,1)
+            self.assertEqual([x.args[0] for x in send.call_args_list],["first","second","second"])

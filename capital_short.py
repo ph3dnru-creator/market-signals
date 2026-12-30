@@ -18,7 +18,7 @@ COST = 0.0015
 RULES = ("A", "B", "C", "E", "F")
 SPIKES = ("C", "E")
 STEP = HOUR // 12
-TITLE = "Капитал · Шорты · СИМУЛЯЦИЯ"
+TITLE = "🧪 СИМУЛЯЦИЯ · Старт проверки"
 # Frozen universe used in the original backtest, BTC only defines the regime.
 UNIVERSE = """
 ETH-USDT LINK-USDT BCH-USDT ADA-USDT XRP-USDT LTC-USDT XTZ-USDT DOT-USDT AVAX-USDT
@@ -247,19 +247,97 @@ def daily_fees(state, market, day):
     return result
 
 
-def summary(days):
-    lines = [TITLE,"Итог · входы 28.12–03.01"]
+STRATEGIES = {
+    "A": "Рост за сутки от 5%",
+    "B": "Откат после роста",
+    "C": "Всплеск объёма",
+    "C+D": "Всплеск объёма и снижение сборов",
+    "E": "Падение открытого интереса",
+    "F": "Отбой ETH от средней",
+}
+
+
+def stamp(ms):
+    return datetime.fromtimestamp((ms+3*HOUR)/1000, timezone.utc).strftime("%d.%m · %H:%M МСК")
+
+
+def opened(t, when):
+    rule, entry, amount = t['rule'], t['price'], t['amount']
+    label = "C+D" if t.get('d_match') else rule
+    stop = {"E": 1.03, "F": 1.04}.get(rule, 1.15)
+    lines = [f"🔻 {t['symbol'].replace('-', '/')} · Открыт шорт",
+             f"💵 Вход: {entry:.7g}", f"💼 Позиция: {amount:.6g} USDT"]
+    if rule in ('E', 'F'):
+        lines.append(f"⚡ Плечо: 10×  ·  Маржа {amount/10:.2f} USDT")
+    lines.append(f"🛑 Стоп: {entry*stop:.7g}")
+    if rule == 'F':
+        fast, slow = t["ema"]
+        lines += ["", "🎯 Цели по ⅓ позиции"]
+        lines += [f"{i}   {entry*(10-i)/10:.2f}" for i in range(1, 4)]
+        reason = f"Отбой от EMA20 ({fast:.2f}) ниже EMA60 ({slow:.2f})."
+    else:
+        if rule != 'B':
+            lines.append(f"🎯 Цель: {entry*(.85 if rule=='C' else .90):.7g}")
+        reason = f"📈 За сутки: {t['change']:+.1%}"
+        if rule in ('A', 'B'):
+            reason += f"  ·  За 4 ч {t['pullback']:+.1%}\nФильтр снижения BTC пройден."
+        else:
+            reason += f"\n📊 Оборот за час: ×{t['ratio']:.1f}\nЦена пробила минимум."
+            if rule == 'E':
+                reason += f"\nЗа час цена выросла, открытый интерес {t['oi']:+.2%}."
+            if t.get('d_match'):
+                reason += f"\nСборы за неделю {t['fee_change']:+.1%} к средней за 28 дней."
+    limit = '14 суток' if rule == 'F' else 'до 03:00 МСК' if rule in ('A','B') else 'до 12 ч'
+    lines += [f"⏳ Срок: {limit}", "", f"🧠 {label} · {STRATEGIES[label]}", reason, "", "🕒 " + stamp(when)]
+    return "\n".join(lines)
+
+
+def closed(t, part=None):
+    fill = part or t
+    complete = "net" in t
+    pnl = t["net"] if complete else sum(p["net"] for p in t["parts"])
+    rule = "C+D" if t.get("d_match") else t["rule"]
+    icon = "✅" if pnl > 0 else "🔴" if pnl < 0 else "⚪"
+    name = t['symbol'].replace('-', '/')
+    title = 'Шорт закрыт' if complete else f"Закрыто {len(t['parts'])}/3"
+    lines = [f"{icon} {name} · {title}", f"💰 Итог: {pnl:+.2f} USDT"]
+    if complete:
+        lines.append(f"📊 К объёму позиции: {pnl/t['amount']:+.2%}")
+    lines += [f"🔹 Вход: {t['price']:.7g}", f"🔸 {'Последний выход' if part else 'Выход'}: {fill['exit']:.7g}",
+              f"🏁 Причина: {fill['reason']}", f"🧠 {rule} · {STRATEGIES[rule]}"]
+    if part:
+        lines.append("Все части закрыты" if complete else "Итог по закрытым частям")
+    if t.get('estimated') or any(p['estimated'] for p in t.get('parts', [])):
+        lines.append("Финансирование оценено приблизительно.")
+    lines.append("🕒 " + stamp(fill['hour']))
+    return "\n".join(lines)
+
+
+def summary(days, final=True):
+    trades = [t for d in days.values() for t in d["trades"] if "net" in t]
+    wins = sum(t["net"] > 0 for t in trades)
+    losses = sum(t["net"] < 0 for t in trades)
+    lines = ["📊 Итог симуляции" if final else "📊 Статистика симуляции",
+             f"💰 После расходов: {sum(totals(days)):+.2f} USDT",
+             f"🔄 Закрыто: {len(trades)}", f"✅ В плюс: {wins}   🔴 В минус: {losses}"]
+    if trades:
+        lines.append(f"🎯 Доля прибыльных: {wins/len(trades):.1%}")
+    lines += ["", "🧠 По стратегиям"]
     for rule,pnl in zip(RULES,totals(days)):
-        trades = [t for d in days.values() for t in d['trades'] if t['rule']==rule and 'net' in t]
-        lines.append(f"{rule} · {len(trades)} сделок · {sum(t['net']>0 for t in trades)} в плюс · {pnl:+.2f} USDT")
-    checked = [t for d in days.values() for t in d["trades"] if "fee_change" in t and "net" in t]
+        count = sum(t["rule"] == rule for t in trades)
+        lines.append(f"{'🟢' if pnl>0 else '🔴' if pnl<0 else '⚪'} {rule} · {pnl:+.2f} USDT · закрыто {count}")
+    checked = [t for t in trades if "fee_change" in t]
     selected = [t for t in checked if t.get("d_match")]
     known = sum(t["fee_change"] is not None for t in checked)
-    lines.append(f"D · внутри C · {len(selected)} из {known} с данными · "
-                 f"{sum(t['net'] for t in selected):+.2f} USDT · без данных {len(checked)-known}.")
-    lines.append(f"Всего {sum(totals(days)):+.2f} USDT после расходов. Пропущено дней из-за данных: {sum(bool(d.get('gap')) for d in days.values())}.")
-    lines.append("Тест остановлен. Реальные сделки отключены.")
-    return '\n'.join(lines)
+    lines += ["", f"D · внутри C · {len(selected)} из {known} с данными · "
+              f"{sum(t['net'] for t in selected):+.2f} USDT · без данных {len(checked)-known}."]
+    if any(t.get('estimated') for t in trades):
+        lines.append("Часть финансирования оценена приблизительно.")
+    gaps = sum(bool(d.get("gap")) for d in days.values())
+    if gaps:
+        lines.append(f"⚠️ Дней с пропусками: {gaps}")
+    lines.append("Входы 28.12–03.01 · только закрытые сделки")
+    return "\n".join(lines)
 
 
 def f_signal(rows):
@@ -287,10 +365,7 @@ def f_exit(market, trade, when, price, why, notes):
     done = why != "цель" or len(parts) == 3
     if done:
         trade.update(net=total, hour=when, exit=price, reason=why, estimated=estimated)
-    detail = "закрыто полностью" if done else f"закрыто {len(parts)}/3"
-    notes.append(f"F · ETH · {why} по {price:.2f} · {detail}\n"
-                 f"Итог закрытой части {total:+.2f} USDT" +
-                 (" (финансирование оценочно)" if estimated else ""))
+    notes.append(closed(trade, part))
 
 
 def f_tick(state, market, now, notes):
@@ -349,11 +424,7 @@ def f_tick(state, market, now, notes):
         days.setdefault(key,dict(early=True,trades=[]))["trades"].append(
             dict(rule="F",symbol="ETH-USDT",price=price,amount=amount,
                  parts=[],start=day,cursor=day,ema=signal))
-        notes.append(f"F · шорт ETH по {price:.2f} · 10×\n"
-                     f"Отбой от EMA20 {signal[0]:.2f} ниже EMA60 {signal[1]:.2f}\n"
-                     f"Маржа {amount/10:.2f} · позиция {amount:.2f} USDT\n"
-                     f"Стоп {price*1.04:.2f} · до 14 суток\n"
-                     f"По трети на {price*.9:.2f} / {price*.8:.2f} / {price*.7:.2f}")
+        notes.append(opened(days[key]["trades"][-1], day))
     state["f_day"] = day
 
 
@@ -380,8 +451,8 @@ def tick(state, market, now):
     if state.get("week_closed"):
         if not f_live:
             state["done"] = True
-            notes.append(summary(days).removeprefix(TITLE+"\n"))
-        return TITLE+"\n\n"+"\n\n".join(notes) if notes else None
+            notes.append(summary(days))
+        return "\f".join(notes) or None
     for day in range(START,END,DAY):
         if now < day+4*HOUR:
             break
@@ -400,16 +471,13 @@ def tick(state, market, now):
             slots = max(0, int((CAP - occupied)//SIZE))
             if len(d["trades"]) > slots:
                 del d["trades"][slots:]
-                notes.append("Часть входов A/B пропущена по общему лимиту.")
-            if d.get('skip'):
-                if len(days)==1 or list(days.values())[-2].get("skip") != d["skip"]:
-                    notes.append(f"{key} · A/B без входов, {d['skip']}.\n{d['reason']}")
-            elif d["trades"]:
-                notes.append(f"{key} · шорт в 07:00 МСК по часовой свече\n"+d['reason'])
-                for t in d['trades']:
-                    notes.append(f"{t['rule']} · {t['symbol']} +{t['change']:.1%} за сутки, 4 ч {t['pullback']:+.1%} · {t['amount']} USDT по {t['price']:.7g}")
-                notes.extend(d['skipped'])
-                notes.append(f"Входы {occupied+len(d['trades'])*SIZE:.6g}/{CAP} USDT · вне выборки {d['missing']}")
+            if not enabled:
+                notes.append("⚠️ Входы приостановлены\nПричина: " + d["skip"])
+            for index, trade in enumerate(d["trades"]):
+                note = opened(trade, day+4*HOUR)
+                if index == len(d["trades"])-1:
+                    note += f"\n💼 Занято: {occupied+len(d['trades'])*SIZE:.6g}/{CAP} USDT"
+                notes.append(note)
             d["trades"].extend(prior)
         for t in days[key]['trades']:
             if 'net' in t or t["rule"] in SPIKES or t["rule"]=="F":
@@ -426,8 +494,7 @@ def tick(state, market, now):
                     t['reported_gap'] = True
                 continue
             if 'net' in t:
-                notes.append(f"{t['rule']} · {t['symbol']} · {t['reason']} по {t['exit']:.7g} · {t['net']:+.2f} USDT"+
-                             (" (финансирование оценочно)" if t['estimated'] else ""))
+                notes.append(closed(t))
     if START <= now and (now < END or "cursor" in state):
         spikes(state, market, now, notes)
     if now >= END:
@@ -441,14 +508,11 @@ def tick(state, market, now):
             notes.append("Неполный итог. Есть сделки без цены выхода, они исключены.")
         if f_live:
             state["week_closed"] = True
-            notes.append(summary(days).replace("Тест остановлен.", "Входы остановлены. F открыта, результат пока исключён."))
+            notes.append(summary(days, final=False) + "\nВходы остановлены. F открыта, результат пока исключён.")
         else:
             state["done"] = True
             notes.append(summary(days))
-    if notes:
-        if len("\n\n".join(notes)) > 3700:
-            notes = notes[:8] + [f"… ещё {len(notes)-10} событий в журнале"] + notes[-2:]
-        return (TITLE+"\n\n" if not state.get('done') else "")+'\n\n'.join(notes)
+    return "\f".join(notes) or None
 
 
 SPIKE_SYMBOLS = UNIVERSE + """
@@ -524,7 +588,6 @@ def spikes(state, market, now, notes):
             datetime.fromtimestamp(d/1000,timezone.utc).strftime("%d.%m"),{}).get("trades",[]))), default=START)
     fee_days = {}
     for k,t in enumerate(range(first,last+STEP,STEP),301):
-        clock = datetime.fromtimestamp((t+3*HOUR)/1000,timezone.utc).strftime("%H:%M")
         for sym,pos in list(active.items()):
             o,h,l,_,_ = data[sym][k-1]
             entry = pos["price"]
@@ -544,9 +607,7 @@ def spikes(state, market, now, notes):
             close_trade(market,pos,pos["start"],when,price,why)
             exited[sym] = when
             del active[sym]
-            label = "C+D" if pos.get("d_match") else pos["rule"]
-            notes.append(f"{label} · {clock} МСК · {sym} · {why} по {price:.7g} · {pos['net']:+.2f} USDT" +
-                         (" (финансирование оценочно)" if pos["estimated"] else ""))
+            notes.append(closed(pos))
         if t >= END:
             break
         day = t//DAY*DAY
@@ -592,10 +653,7 @@ def spikes(state, market, now, notes):
                                    amount=amount, ratio=-neg, change=gain, oi=change)
                         active[sym] = pos
                         days.setdefault(key,dict(early=True,trades=[]))["trades"].append(pos)
-                        notes.append(f"E · {clock} МСК · шорт {sym} по {entry:.7g}\n"
-                                     f"За сутки {gain:+.1%}, оборот ×{-neg:.1f}. За час цена выросла, открытый интерес {change:+.2%}.\n"
-                                     f"10× · маржа {amount/10:.2f} · позиция {amount:.2f} USDT\n"
-                                     f"Стоп {entry*1.03:.7g} · цель {entry*.90:.7g} · до 12 ч")
+                        notes.append(opened(pos, t))
                         continue
             pos = dict(rule="C",symbol=sym,start=t,price=entry,amount=SIZE,ratio=-neg,change=gain)
             signal_day = signal_time//DAY*DAY
@@ -603,10 +661,7 @@ def spikes(state, market, now, notes):
                 fee_days[signal_day] = daily_fees(state, market, signal_day)
             change = fee_days[signal_day].get(sym.split("-")[0])
             pos.update(fee_change=change, d_match=change is not None and change < -.20)
-            label = "C+D" if pos["d_match"] else "C"
-            detail = f"\nD · сборы за неделю {change:+.1%} к средней за 28 дней." if pos["d_match"] else ""
             active[sym] = pos
             days.setdefault(key,dict(early=True,trades=[]))["trades"].append(pos)
-            notes.append(f"{label} · {clock} МСК · шорт {sym} на {SIZE} USDT по {entry:.7g}\n"
-                         f"За сутки {gain:+.1%}, оборот ×{-neg:.1f}, пробит минимум. Цель {entry*.85:.7g}, стоп {entry*1.15:.7g}.{detail}")
+            notes.append(opened(pos, t))
     state["cursor"] = last+STEP
